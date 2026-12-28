@@ -1,6 +1,6 @@
 # eider-command
 
-A program's command line for [Eider](https://github.com/klxdev/eider-lang), derived from a record type (clap/cobra-style, with comptime reflection). It was `std/cli` in Eider 0.7 and earlier; from 0.7.3 it is this package (eider-lang #217).
+A program's command line for [Eider](https://github.com/eider-lang/eider-lang), derived from a record type (clap/cobra-style, with comptime reflection). It was `std/cli` in Eider 0.7 and earlier; from 0.7.3 it is this package (eider-lang #217).
 
 - Each field of a record is a flag: `--name value`, `--name=value`, `-n value` (with a `short`), a bool is `--verbose` or `--no-verbose`, an `Option[T]` may be left out, a `List[T]` is repeated or comma-separated, anything else without a default is required. `--help` prints the generated usage.
 - Subcommands are an enum whose variants each carry one record of flags; `command.subcommands` takes the first word as the variant (kebab case) and parses the rest against its record. `tool help serve` prints the usage of `serve`, like `tool serve --help`.
