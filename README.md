@@ -19,7 +19,7 @@
 You need [Eider](https://github.com/eider-lang/eider-lang#get-started) 0.11. In a project (`eider new app` makes one):
 
 ```sh
-eider add command --git https://github.com/klxdev/eider-command.git --version 0.11.0
+eider add command --git https://github.com/eider-lang/eider-command.git --version 0.11.1
 ```
 
 It prints that the package uses `io`, and grants it in `eider.toml`: `command.arguments()` and `command.report` need it. Then `import command`.
