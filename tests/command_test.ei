@@ -1,7 +1,9 @@
-// command: flags and subcommands derived from a record and an enum (eider-lang docs/compiler.md, "C8.59")
+// command: flags, arguments and subcommands derived from records and enums
 import command
 import std.io
 import std.bytes
+import std.serialization
+import std.strings
 
 type Serve = {
     @[command(help = "address to listen on", default = ":8080")] addr: String,
@@ -53,6 +55,89 @@ fn cmd(line: str) -> Result[command.Parsed[Cmd], command.Error] {
     r
 }
 
+// everything else: nested commands, arguments, shared and global flags, fixed values, counts, the environment, rules
+@[derive(Value)]
+type Format =
+    | @[command(help = "for people")] Text
+    | @[command(help = "for programs")] Json
+    | @[command(name = "yml")] Yaml
+
+type Output = {
+    @[command(short = "f", default = "text", section = "Output", global, help = "how results are printed")] format: Format,
+    @[command(default = "true", section = "Output", help = "use colors")] color: bool,
+}
+
+type AddRemote = {
+    @[command(positional, help = "its name")] name: String,
+    @[command(positional, value = "url", help = "where it is")] address: String,
+    @[command(short = "t", help = "branches to follow")] track: List[String],
+    @[command(conflicts = "push")] fetch: bool,
+    @[command(requires = "key")] push: bool,
+    @[command(env = "GIT_KEY", hint = "file", help = "the key to sign in with")] key: Option[String],
+}
+
+type RemoveRemote = { @[command(positional)] names: List[String] }
+
+type RemoteCmd =
+    | @[command(help = "add a remote", examples = "git remote add origin https://example.com/x.git")] Add(o: AddRemote)
+    | @[command(help = "remove remotes", alias = "rm")] Remove(o: RemoveRemote)
+    | @[command(hidden)] Debug
+
+type Clone = {
+    @[command(positional)] url: String,
+    @[command(positional, hint = "dir")] directory: Option[String],
+    @[command(help = "commits to get"), check(min = 1, max = 1000)] depth: Option[i64],
+    @[command(deprecated = "use --depth 1")] shallow: bool,
+}
+
+type GitCmd =
+    | @[command(help = "work with remotes")] Remote(c: RemoteCmd)
+    | @[command(help = "copy a repository")] Clone(o: Clone)
+    | @[command(help = "what changed")] Status
+
+@[command(name = "git", help = "a version control system", version = "2.1.0", details = "It keeps every version of your files.")]
+type Git = {
+    @[command(short = "v", count, global, help = "say more (-vv: everything)")] verbose: i64,
+    @[command(short = "C", hint = "dir", value = "dir", env = "GIT_DIR", help = "run as if started there")] directory: Option[String],
+    @[command(flatten)] output: Output,
+    @[command(subcommand)] cmd: Option[GitCmd],
+}
+
+fn show_format(f: Format) -> str {
+    match f {
+        Text => "text"
+        Json => "json"
+        Yaml => "yaml"
+    }
+}
+
+fn git(line: str, key: str) uses io {
+    print("$ git {line}")
+    let args = strings.fields(line)
+    let r: Result[Git, command.Error] = command.parse_args("", args, List[(String.from("GIT_KEY"), String.from(key))])
+    match r {
+        Ok(g) => {
+            print("verbose {g.verbose}, {show_format(g.output.format)}, color {g.output.color}, in {g.directory}")
+            match g.cmd {
+                Some(Remote(Add(a))) => print("add {a.name} at {a.address}, track {a.track}, fetch {a.fetch}, push {a.push}, key {a.key}")
+                Some(Remote(Remove(x))) => print("remove {x.names}")
+                Some(Remote(Debug)) => print("debug")
+                Some(Clone(c)) => print("clone {c.url} to {c.directory}, depth {c.depth}")
+                Some(Status) => print("status")
+                None => print("no command")
+            }
+        }
+        Err(e) => io.out(e.text.bytes())
+    }
+}
+
+type Odd = {
+    @[command(short = "x", conflicts = "nothing")] one: bool,
+    @[command(short = "x", alias = "one")] two: bool,
+    @[command(positional)] all: List[String],
+    @[command(positional)] last: String,
+}
+
 fn main() uses io {
     print("-- defaults, required max-conns, equals form, short flags, repeated")
     show("--max-conns=9 -w 8 -v --tag a --tag=b,c --limit 5 extra -- --raw")
@@ -96,4 +181,28 @@ fn main() uses io {
         Ok(p) => print("?")
         Err(e) => print(e.help)
     }
+    print("-- nested commands, arguments, joined short flags, counts, global flags after the command")
+    git("-vvC/tmp remote add origin https://x.test -t a,b -t=c --format json", "")
+    git("remote rm a,b c -v", "")
+    git("--no-color clone -- -odd-", "")
+    git("status", "")
+    git("", "")
+    print("-- the environment, and rules between flags")
+    git("remote add o u --push", "id.pem")
+    git("remote add o u --push --fetch", "")
+    git("clone u --depth 0", "")
+    print("-- problems say what was probably meant")
+    git("remote add --fetc --format jsn", "")
+    git("clnoe x", "")
+    git("clone u --color=maybe --depth --directory x -vz", "")
+    git("clone u d more --depth -5", "")
+    print("-- help at every level, and the version")
+    git("--help", "")
+    git("help remote", "")
+    git("remote add -h", "")
+    git("help remote ad", "")
+    git("-V", "")
+    print("-- mistakes in the types")
+    print(command.mistakes[Git]())
+    for m in command.mistakes[Odd]() { print(m) }
 }

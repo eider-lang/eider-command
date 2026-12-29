@@ -3,6 +3,20 @@
 eider-command's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
+## 0.11.2
+
+- `command.read()` is all a program needs: its options as your type, from the command line and the environment. `try_read` and `parse_args` are the same for programs
+  that handle problems themselves, and for tests.
+- Commands at any depth (an enum in an enum), commands without flags, and a record with flags and commands (`subcommand`) (#1).
+- Typed arguments (`positional`), flags shared between commands (`flatten`), flags that also work after a command (`global`).
+- Enums as values (`@[derive(Value)]`), counted flags (`-vvv`), several short flags together (`-xvf file`), `-n5`, `u8` and `u16`.
+- `env`, `alias`, `conflicts`, `requires`, `deprecated`, `hidden`, `section`, `value`, `version`, `details` and `examples` in `@[command(...)]`, and
+  `@[check(...)]` of `std.serialization` on a field.
+- Messages say what was probably meant: a flag, a command or a value that is nearly right is suggested.
+- Completions ask the program, so they know the commands at every depth, the values, and where files and directories go (#4). PowerShell is new.
+- `man_pages` makes a man page for each command (#2), `mistakes` checks your types in a test.
+- Words are read from left to right: a flag's value is never taken for a flag. An argument that is not UTF-8 is a problem; it was an empty text.
+
 ## 0.11.1
 
 - **New address: `https://github.com/eider-lang/eider-command.git`** (it was under `klxdev`; eider-lang#314). A package is known by its address, so change

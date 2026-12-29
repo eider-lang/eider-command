@@ -1,0 +1,363 @@
+//! command.scan: the words of a command line, read from left to right against a `tree.Node`. The result says
+//! which command was chosen and what was given for each flag; `command` makes the program's types from it.
+
+import command.tree
+import std.strings
+
+/// What was given for one flag.
+pub type Slot = { texts: List[String], count: i64, seen: bool, bad: bool, env: bool }
+
+/// A command that was chosen, from the program itself (the first) to the last subcommand. `index` is its place
+/// in the one before it.
+pub type Level = { node: tree.Node, index: usize, slots: List[Slot], next: usize }
+
+pub type Scan = {
+    levels: List[Level],
+    /// The words that no command declares, when they are allowed (`loose`).
+    rest: List[String],
+    problems: List[String],
+    /// The deprecated names that were used.
+    notes: List[String],
+    /// The help was asked for (`--help`, or `help` with a command: `listing`), or the version.
+    help: bool,
+    listing: bool,
+    version: bool,
+    /// After `--`: every word is an argument.
+    plain: bool,
+    /// The command is unknown, so nothing can be made of the words.
+    stuck: bool,
+    /// The words end where this flag's value should be (level and flag).
+    waits: Option[(usize, usize)],
+}
+
+type Found = { level: usize, hit: tree.Hit }
+
+fn slots(n: tree.Node) -> List[Slot] {
+    let mut out: List[Slot] = List.new()
+    for _f in n.flags { out.push(Slot(List.new(), 0, false, false, false)) }
+    out
+}
+
+fn enter(inout s: Scan, n: tree.Node, index: usize) {
+    if n.deprecated.len() > 0 { s.notes.push("the command `{n.name}` is deprecated: {n.deprecated}") }
+    let sl = slots(n)
+    s.levels.push(Level(n.copy(), index, sl, 0))
+}
+
+/// The commands chosen so far, as they are typed: `tool remote add`.
+pub fn path(s: Scan) -> String {
+    let mut out = s.levels[0].node.name.copy()
+    for i in 1..s.levels.len() { out.append(" {s.levels[i].node.name}") }
+    out
+}
+
+/// A flag of the command chosen last, or a global one of a command before it.
+fn find(s: Scan, name: String, is_short: bool) -> Option[Found] {
+    let mut l = s.levels.len()
+    let top = l - 1
+    while l > 0 {
+        l -= 1
+        let hit = if is_short { tree.short(s.levels[l].node, name) } else { tree.long(s.levels[l].node, name) }
+        match hit {
+            Some(h) => {
+                if l == top || s.levels[l].node.flags[h.flag].global { return Some(Found(l, h)) }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// `--name=value` in two.
+fn halves(w: String) -> (String, Option[String]) {
+    match strings.split_once(w, "=") {
+        Some((a, b)) => (a, Some(b))
+        None => (w.copy(), None)
+    }
+}
+
+fn ascii_at(w: String, i: usize) -> Option[String] {
+    if w.byte(i) >= 128 { return None }
+    Some(w.slice(i, i + 1))
+}
+
+/// Whether `w` is no value but the next flag: it starts with `--`, or with a short name this command line has.
+fn known(s: Scan, w: String) -> bool {
+    if strings.starts_with(w, "--") { return true }
+    if w.len() < 2 || w.byte(0) != 45 { return false }
+    match ascii_at(w, 1) {
+        Some(c) => tree.is(w, "-h") || find(s, c, true).is_some()
+        None => false
+    }
+}
+
+/// `-5` and `-0.5` are arguments, unless the program has a flag `-5`.
+fn number(s: Scan, w: String) -> bool {
+    if w.len() < 2 || w.byte(0) != 45 || strings.starts_with(w, "--") { return false }
+    let digit = w.byte(1) >= 48 && w.byte(1) <= 57
+    let point = w.byte(1) == 46 && w.len() > 2 && w.byte(2) >= 48 && w.byte(2) <= 57
+    (digit || point) && !known(s, w)
+}
+
+fn note(inout s: Scan, f: Found) {
+    let flag = s.levels[f.level].node.flags[f.hit.flag].copy()
+    if flag.deprecated.len() > 0 && !s.levels[f.level].slots[f.hit.flag].seen {
+        s.notes.push("{tree.shown(flag)} is deprecated: {flag.deprecated}")
+    }
+}
+
+/// Record a flag that was seen; `text` is what was given for it (none for a counted flag).
+fn give(inout s: Scan, f: Found, text: Option[String]) {
+    note(inout s, f)
+    s.levels[f.level].slots[f.hit.flag].seen = true
+    match text {
+        Some(t) => s.levels[f.level].slots[f.hit.flag].texts.push(t)
+        None => { s.levels[f.level].slots[f.hit.flag].count += 1 }
+    }
+}
+
+/// The value of a flag that takes one, from the words from `i` on. Returns how many words it took.
+fn value(inout s: Scan, f: Found, args: List[String], i: usize) -> usize {
+    let name = tree.shown(s.levels[f.level].node.flags[f.hit.flag])
+    if i < args.len() && !known(s, args[i]) {
+        give(inout s, f, Some(args[i].copy()))
+        return 1
+    }
+    s.levels[f.level].slots[f.hit.flag].bad = true
+    if i == args.len() {
+        s.waits = Some((f.level, f.hit.flag))
+        s.problems.push("{name} needs a value")
+    } else if tree.is(args[i], "--") || tree.is(args[i], "--help") || tree.is(args[i], "-h") {
+        s.problems.push("{name} needs a value")
+    } else {
+        s.problems.push("{name} needs a value (if it is `{args[i]}`, write {name}={args[i]})")
+    }
+    0
+}
+
+fn unknown_flag(inout s: Scan, w: String, name: String) {
+    // a flag of a command before this one, written in the wrong place
+    for l in 0..s.levels.len() - 1 {
+        if tree.long(s.levels[l].node, name).is_some() {
+            s.problems.push("--{name} goes before `{s.levels[l + 1].node.name}`")
+            return
+        }
+    }
+    let mut all = tree.flag_names(s.levels[s.levels.len() - 1].node, false)
+    for l in 0..s.levels.len() - 1 {
+        for x in tree.flag_names(s.levels[l].node, true) { all.push(x) }
+    }
+    all.push(String.from("help"))
+    let meant = tree.hint(name, all, "--")
+    s.problems.push("unknown flag {w}{meant}")
+}
+
+/// A word that starts with `--`. Returns how many of the words after it (from `i` on) it took.
+fn long_flag(inout s: Scan, w: String, args: List[String], i: usize) -> usize {
+    let (name, eq) = halves(w.slice(2, w.len()))
+    let found = match find(s, name, false) {
+        Some(f) => f
+        None => {
+            if tree.is(name, "help") {
+                s.help = true
+            } else if tree.is(name, "version") && s.levels[0].node.version.len() > 0 {
+                s.version = true
+            } else {
+                unknown_flag(inout s, "--{name}", name)
+            }
+            return 0
+        }
+    }
+    let flag = s.levels[found.level].node.flags[found.hit.flag].copy()
+    match eq {
+        Some(text) => {
+            if found.hit.negated { s.problems.push("--{name} takes no value") } else { give(inout s, found, Some(text)) }
+            0
+        }
+        None => {
+            if flag.takes { return value(inout s, found, args, i) }
+            if flag.count { give(inout s, found, None) } else {
+                give(inout s, found, Some(String.from(if found.hit.negated { "false" } else { "true" })))
+            }
+            0
+        }
+    }
+}
+
+/// `-v`, `-n5`, `-n 5`, `-n=5`, and several together: `-xvf file`.
+fn short_flags(inout s: Scan, w: String, args: List[String], i: usize) -> usize {
+    let mut j: usize = 1
+    while j < w.len() {
+        let c = match ascii_at(w, j) {
+            Some(c) => c
+            None => {
+                s.problems.push("unknown flag {w}")
+                return 0
+            }
+        }
+        j += 1
+        match find(s, c, true) {
+            Some(f) => {
+                let flag = s.levels[f.level].node.flags[f.hit.flag].copy()
+                let has_eq = j < w.len() && w.byte(j) == 61
+                if flag.takes || has_eq {
+                    if has_eq { j += 1 }
+                    if has_eq || j < w.len() {
+                        give(inout s, f, Some(w.slice(j, w.len())))
+                        return 0
+                    }
+                    return value(inout s, f, args, i)
+                }
+                give(inout s, f, if flag.count { None } else { Some(String.from("true")) })
+            }
+            None => {
+                if tree.is(c, "h") {
+                    s.help = true
+                } else if tree.is(c, "V") && s.levels[0].node.version.len() > 0 {
+                    s.version = true
+                } else if w.len() == 2 {
+                    s.problems.push("unknown flag {w}")
+                } else {
+                    s.problems.push("unknown flag -{c} in {w}")
+                }
+                return 0
+            }
+        }
+    }
+    0
+}
+
+fn unknown_command(inout s: Scan, w: String) {
+    let top = s.levels.len() - 1
+    let meant = tree.hint(w, tree.sub_names(s.levels[top].node), "")
+    s.problems.push("unknown command {w}{meant}")
+    s.stuck = true
+}
+
+/// `help remote add`: the commands whose help is asked for.
+fn help_words(inout s: Scan, args: List[String], from: usize) {
+    s.help = true
+    s.listing = true
+    for i in from..args.len() {
+        let top = s.levels.len() - 1
+        match tree.sub(s.levels[top].node, args[i]) {
+            Some(k) => {
+                let n = s.levels[top].node.subs[k].copy()
+                enter(inout s, n, k)
+            }
+            None => {
+                if strings.starts_with(args[i], "-") { return }
+                unknown_command(inout s, args[i])
+                return
+            }
+        }
+    }
+}
+
+/// A word that is not a flag: a command, an argument, or one more than the command takes.
+fn word(inout s: Scan, w: String, loose: bool) {
+    let top = s.levels.len() - 1
+    let commands = s.levels[top].node.subs.len() > 0 && !s.plain
+    if commands {
+        if let Some(k) = tree.sub(s.levels[top].node, w) {
+            let n = s.levels[top].node.subs[k].copy()
+            enter(inout s, n, k)
+            return
+        }
+    }
+    let mut k: usize = 0
+    for i in 0..s.levels[top].node.flags.len() {
+        if s.levels[top].node.flags[i].positional {
+            if k == s.levels[top].next {
+                if !s.levels[top].node.flags[i].repeated { s.levels[top].next += 1 }
+                give(inout s, Found(top, tree.Hit(i, false)), Some(w.copy()))
+                return
+            }
+            k += 1
+        }
+    }
+    if commands { unknown_command(inout s, w) } else if loose { s.rest.push(w.copy()) } else { s.problems.push("unexpected argument {w}") }
+}
+
+/// Read `args`. `loose`: words that no command declares are not a problem, they go to `rest`.
+pub fn scan(root: tree.Node, args: List[String], loose: bool) -> Scan {
+    let mut s = Scan(List.new(), List.new(), List.new(), List.new(), false, false, false, false, false, None)
+    enter(inout s, root, 0)
+    let mut i: usize = 0
+    while i < args.len() && !s.help && !s.version && !s.stuck {
+        let w = args[i].copy()
+        i += 1
+        let top = s.levels.len() - 1
+        if s.plain || w.len() < 2 || w.byte(0) != 45 || number(s, w) {
+            if tree.is(w, "help") && !s.plain && s.levels[top].node.subs.len() > 0 && tree.sub(s.levels[top].node, w).is_none() {
+                help_words(inout s, args, i)
+            } else { word(inout s, w, loose) }
+        } else if tree.is(w, "--") {
+            s.plain = true
+        } else if strings.starts_with(w, "--") {
+            i += long_flag(inout s, w, args, i)
+        } else {
+            i += short_flags(inout s, w, args, i)
+        }
+    }
+    s
+}
+
+/// The environment variables the chosen commands read, for the flags that were not given. `env` holds
+/// the names and their values; an empty value counts as not set.
+pub fn fill(inout s: Scan, env: List[(String, String)]) {
+    for l in 0..s.levels.len() {
+        for i in 0..s.levels[l].slots.len() {
+            let f = s.levels[l].node.flags[i].copy()
+            if f.env.len() > 0 && !s.levels[l].slots[i].seen && !s.levels[l].slots[i].bad {
+                for (name, text) in env {
+                    if name == f.env && text.len() > 0 {
+                        s.levels[l].slots[i].seen = true
+                        s.levels[l].slots[i].env = true
+                        s.levels[l].slots[i].texts = List[text.copy()]
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The flags that exclude or need each other.
+pub fn rules(inout s: Scan) {
+    for l in 0..s.levels.len() {
+        let n = s.levels[l].node.copy()
+        for i in 0..n.flags.len() {
+            if s.levels[l].slots[i].seen {
+                for other in n.flags[i].conflicts {
+                    match position(n, other) {
+                        // a pair that names each other is reported once
+                        Some(k) => {
+                            if s.levels[l].slots[k].seen && !(k < i && tree.has(n.flags[k].conflicts, n.flags[i].name)) {
+                                s.problems.push("{tree.shown(n.flags[i])} can't be used with {tree.shown(n.flags[k])}")
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                for other in n.flags[i].requires {
+                    match position(n, other) {
+                        Some(k) => {
+                            if !s.levels[l].slots[k].seen && !s.levels[l].slots[k].bad {
+                                s.problems.push("{tree.shown(n.flags[i])} needs {tree.shown(n.flags[k])} too")
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The flag or argument of `n` with this name.
+pub fn position(n: tree.Node, name: String) -> Option[usize] {
+    for i in 0..n.flags.len() {
+        if n.flags[i].name == name { return Some(i) }
+    }
+    None
+}

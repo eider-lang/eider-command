@@ -1,126 +1,159 @@
 # eider-command
 
-**Command lines for [Eider](https://github.com/eider-lang/eider-lang) programs: describe the flags as a record, and get parsing, help and shell completions.**
+**Command lines for [Eider](https://github.com/eider-lang/eider-lang) programs: describe them with types, and get parsing, help, completions and man pages.**
 
 [Reference](docs/reference.md) · [Changelog](CHANGELOG.md)
 
 > [!WARNING]
-> **Alpha.** The API changes with Eider's minor versions. Subcommands can't be nested yet (`tool remote add`), and completions don't
-> suggest values.
+> **Alpha.** The API changes with Eider's minor versions.
 
-- **One record is the whole definition.** Each field is a flag with its type, default and help text. There is no second list to keep in step.
-- **Flags people expect.** `--name value`, `--name=value`, `-n value`, `--no-verbose` for a bool, and lists by repeating a flag or with commas.
-- **Subcommands are an enum.** Each variant carries its own flags, and a `match` has to handle every command.
-- **Every mistake at once.** An unknown flag, a missing value and a value that does not parse are reported together.
-- **Shell completions.** It writes completion scripts for Bash, Zsh and Fish.
+- **Your types are the whole definition.** A record's fields are the flags and arguments, an enum's variants are the commands. Help, completions and man
+  pages come from them too, so there is no second list to keep in step.
+- **One line to use it.** `let o: Serve = command.read()` gives you typed values, or prints the help or the problems and ends the program.
+- **Commands at any depth.** `tool remote add` is an enum in an enum. A `match` has to handle every command, so none is forgotten.
+- **What people expect from a good command line.** `--name value`, `--name=value`, `-n5`, `-xvf file`, `-vvv`, `--no-color`, lists, `--`, and
+  global flags that also work after the command.
+- **Helpful mistakes.** Every problem is reported at once, with what was probably meant: `unknown flag --fetc; did you mean --fetch?`
+- **Completions that know your program.** Bash, Zsh, Fish and PowerShell ask the program itself, so they offer its commands, flags,
+  values and files, and can't be out of date.
 
 ## Get started
 
 You need [Eider](https://github.com/eider-lang/eider-lang#get-started) 0.11. In a project (`eider new app` makes one):
 
 ```sh
-eider add command --git https://github.com/eider-lang/eider-command.git --version 0.11.1
+eider add command --git https://github.com/eider-lang/eider-command.git --version 0.11.2
 ```
 
-It prints that the package uses `io`, and grants it in `eider.toml`: `command.arguments()` and `command.report` need it. Then `import command`.
+It prints that the package uses `io`, and grants it in `eider.toml`: reading the arguments and printing need it. Then `import command`.
 
 ## Examples
 
-### Flags
+### Flags and arguments
 
 ```rust
 import command
-import std.env
 
+@[derive(Value)]
+type Format =
+    | @[command(help = "for people")] Text
+    | @[command(help = "for programs")] Json
+
+@[command(help = "serve a directory", version = "1.2.0")]
 type Serve = {
-    @[command(help = "address to listen on", default = ":8080")] addr: String,
-    @[command(short = "w", help = "worker tasks", default = "4")] workers: i64,
-    @[command(short = "v", help = "log every request")] verbose: bool,
+    @[command(positional, hint = "dir", help = "the directory to serve")] root: String,
+    @[command(short = "p", default = "8080", env = "SERVE_PORT", help = "port to listen on")] port: u16,
+    @[command(short = "f", default = "text", help = "how the log is written")] format: Format,
+    @[command(short = "v", count, help = "say more (-vv: everything)")] verbose: i64,
 }
 
 fn main() uses io {
-    let r: Result[command.Parsed[Serve], command.Error] = command.parse("serve", "run the server", command.arguments())
-    match r {
-        Ok(p) => print("listening on {p.opts.addr} with {p.opts.workers} workers")
-        Err(e) => env.exit(command.report(e))
-    }
+    let o: Serve = command.read()
+    print("serving {o.root} on port {o.port}")
 }
 ```
 
 ```text
-$ eider run main.ei -- --help
-Usage: serve [flags] [--] [args...]
-run the server
+$ serve --help
+Usage: serve [flags] <root>
+serve a directory
+
+Arguments:
+  <root>   the directory to serve
 
 Flags:
-      --addr <text>           address to listen on (default :8080)
-  -w, --workers <integer>     worker tasks (default 4)
-  -v, --verbose               log every request
-  -h, --help                  print this help
-$ eider run main.ei -- -w 8 --nope --addr
-serve: --addr needs a value
-serve: unknown flag --nope
+  -p, --port <integer>   port to listen on (default 8080) (env SERVE_PORT)
+  -f, --format <value>   how the log is written (default text)
+        text             for people
+        json             for programs
+  -v, --verbose          say more (-vv: everything)
+  -V, --version          print the version
+  -h, --help             print this help
+$ serve --port x --fromat json
+serve: unknown flag --fromat; did you mean --format?
+serve: --port: `x` is not an integer of 0 or more
 try `serve --help`
 ```
 
-### Subcommands
+### Commands
 
 ```rust
 import command
-import std.env
 
-type ServeFlags = {
-    addr: String,
-    @[command(short = "w", default = "2")] workers: i64,
+type Global = { @[command(short = "q", global, help = "print nothing")] quiet: bool }
+
+type Add = {
+    @[command(positional)] name: String,
+    @[command(positional)] url: String,
 }
 
-type MigrateFlags = { steps: Option[i64], dry_run: bool }
+type Remote =
+    | @[command(help = "add a remote")] Add(o: Add)
+    | @[command(help = "show the remotes", alias = "ls")] List
 
 type Cmd =
-    | @[command(help = "run the server")] Serve(opts: ServeFlags)
-    | @[command(help = "apply migrations")] MigrateUp(opts: MigrateFlags)
+    | @[command(help = "work with remotes")] Remote(c: Remote)
+    | @[command(help = "what changed")] Status
+
+@[command(help = "a version control system")]
+type Vcs = {
+    @[command(flatten)] global: Global,
+    @[command(subcommand)] cmd: Cmd,
+}
 
 fn main() uses io {
-    let r: Result[command.Parsed[Cmd], command.Error] = command.subcommands("tool", "a tool", command.arguments())
-    match r {
-        Ok(p) => match p.opts {
-            Serve(o) => print("serving on {o.addr}")
-            MigrateUp(o) => print("migrating, dry run: {o.dry_run}")
-        }
-        Err(e) => env.exit(command.report(e))
+    let v: Vcs = command.read()
+    match v.cmd {
+        Remote(Add(o)) => print("adding {o.name} at {o.url}")
+        Remote(List) => print("origin")
+        Status => print("nothing changed")
     }
 }
 ```
 
 ```text
-$ eider run main.ei -- migrate-up --dry-run
-migrating, dry run: true
+$ vcs remote add origin https://example.com/x.git -q
+adding origin at https://example.com/x.git
+$ vcs remote ad
+vcs remote: unknown command ad; did you mean add?
+try `vcs remote --help`
 ```
+
+### Completions
+
+Add a command that prints the script for a shell. `Shell` is a value like any other:
+
+```rust
+type Completions = { @[command(positional, help = "bash, zsh, fish or powershell")] shell: command.Shell }
+
+// Completions(o) => io.out(command.completion_script("vcs", o.shell).bytes())
+```
+
+The first lines of the script say where your shell wants it. For Bash: `source <(vcs completions bash)`.
 
 ## What is in the box
 
 | Function | What it does |
 |---|---|
-| `parse` | The flags of a record, and the words that are left |
-| `subcommands` | The first word picks a variant of an enum, the rest are its flags |
-| `arguments`, `report` | The program's arguments; print an error or the help and give the exit code |
-| `completion`, `subcommand_completion`, `parse_shell` | Shell completion scripts |
+| `read`, `try_read` | The program's own command line and environment as your type; `try_read` returns the help or the problems instead of ending the program |
+| `parse_args` | The same for words you give it: for tests |
+| `parse`, `subcommands`, `arguments`, `report` | The parts, and `parse` keeps the words your type has no place for |
+| `completion_script`, `parse_shell` | Completions for Bash, Zsh, Fish and PowerShell |
+| `man_pages`, `help_text` | A man page for each command; the help as text |
+| `mistakes` | What is wrong with your types, for a test: a name used twice, an argument that is never reached |
 
-The [reference](docs/reference.md) has the details, and what changed from `std/cli` of Eider 0.7. To add a field type of your own,
-implement `command.Value` for it ([command.ei](command.ei)).
+The [reference](docs/reference.md) has every key of `@[command(...)]`. For a field type of your own, derive or implement `command.Value`.
 
 ## Limits
 
-Not done yet:
-
-- Nested subcommands (an enum inside an enum, `tool remote add`) and help for them.
-- Man page generation.
-- A reflective typed configuration record (defaults, TOML, environment, flags; it would depend on eider-toml). eider-lang's `std/config` reads settings from those layers as typed values, but not into a record of your own.
-- Completion of values (file names, a fixed set of choices), and `--flag value` suggestions for `Option` enums.
+- A program's own code can't add candidates to a completion yet (the branches of a repository, say): only commands, flags, fixed values, files and directories.
+- No colors in the help.
+- Settings files are not read into the record: `std.config` in Eider reads settings from files, the environment and flags as typed values
+  ([#3](https://github.com/eider-lang/eider-command/issues/3)).
 
 ## Development
 
-`sh scripts/test.sh` (it fetches the dependencies and runs every `tests/*.ei` against its `.out`); `sh scripts/version.sh` checks the version files. Tested with the installed toolchain of the same MAJOR.MINOR (`eider`).
+`sh scripts/test.sh` (it runs every `tests/*.ei` against its `.out`, then completes a program in the shells that are installed); `sh scripts/version.sh` checks the version files. Tested with the installed toolchain of the same MAJOR.MINOR (`eider`).
 
 ## License
 

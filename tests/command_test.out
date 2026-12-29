@@ -16,10 +16,10 @@ None
 1
 -- problems: missing, bad value, unknown, needs a value
 false
-serve: --workers: invalid digit at byte 0
-serve: --limit needs a value
-serve: missing the required flag --max-conns
 serve: unknown flag --nope
+serve: --limit needs a value
+serve: --workers: `x` is not an integer
+serve: missing the required flag --max-conns
 try `serve --help`
 -- help
 true
@@ -31,8 +31,8 @@ Flags:
   -w, --workers <integer>     worker tasks (default 4)
   -v, --verbose               log every request
       --tag <text>            labels, repeatable
-      --limit <unsigned integer>
-      --max-conns <unsigned integer>  (required)
+      --limit <integer>
+      --max-conns <integer>   (required)
   -h, --help                  print this help
 -- commands
 Some(3)
@@ -40,13 +40,137 @@ true
 :9
 2
 1
-Usage: tool <command> [--] [args...]
+Usage: tool [flags] <command>
 a tool
 
 Commands:
-  serve             run the server
-  migrate-up        apply migrations
+  serve        run the server
+  migrate-up   apply migrations
 
 Flags:
-  -h, --help                  print this help
+  -h, --help   print this help
 false
+-- nested commands, arguments, joined short flags, counts, global flags after the command
+$ git -vvC/tmp remote add origin https://x.test -t a,b -t=c --format json
+verbose 2, json, color true, in Some("/tmp")
+add origin at https://x.test, track ["a", "b", "c"], fetch false, push false, key None
+$ git remote rm a,b c -v
+verbose 1, text, color true, in None
+remove ["a,b", "c"]
+$ git --no-color clone -- -odd-
+verbose 0, text, color false, in None
+clone -odd- to None, depth None
+$ git status
+verbose 0, text, color true, in None
+status
+$ git 
+verbose 0, text, color true, in None
+no command
+-- the environment, and rules between flags
+$ git remote add o u --push
+verbose 0, text, color true, in None
+add o at u, track [], fetch false, push true, key Some("id.pem")
+$ git remote add o u --push --fetch
+git remote add: --fetch can't be used with --push
+git remote add: --push needs --key too
+try `git remote add --help`
+$ git clone u --depth 0
+git clone: --depth: must be at least 1
+try `git clone --help`
+-- problems say what was probably meant
+$ git remote add --fetc --format jsn
+git remote add: unknown flag --fetc; did you mean --fetch?
+git remote add: --format: `jsn` is not one of text, json, yml; did you mean json?
+git remote add: missing the argument <name>
+git remote add: missing the argument <address>
+try `git remote add --help`
+$ git clnoe x
+git: unknown command clnoe; did you mean clone?
+try `git --help`
+$ git clone u --color=maybe --depth --directory x -vz
+git clone: --color goes before `clone`
+git clone: --depth needs a value (if it is `--directory`, write --depth=--directory)
+git clone: --directory goes before `clone`
+git clone: unknown flag -z in -vz
+try `git clone --help`
+$ git clone u d more --depth -5
+git clone: unexpected argument more
+git clone: --depth: must be at least 1
+try `git clone --help`
+-- help at every level, and the version
+$ git --help
+Usage: git [flags] [command]
+a version control system
+
+It keeps every version of your files.
+
+Commands:
+  remote   work with remotes
+  clone    copy a repository
+  status   what changed
+
+Flags:
+  -v, --verbose           say more (-vv: everything)
+  -C, --directory <dir>   run as if started there (env GIT_DIR)
+  -V, --version           print the version
+  -h, --help              print this help
+
+Output:
+  -f, --format <value>   how results are printed (default text)
+        text             for people
+        json             for programs
+        yml
+      --[no-]color       use colors (default on)
+$ git help remote
+Usage: git remote [flags] <command>
+work with remotes
+
+Commands:
+  add      add a remote
+  remove   remove remotes (also rm)
+
+Flags:
+  -h, --help   print this help
+
+Global flags:
+  -v, --verbose          say more (-vv: everything)
+  -f, --format <value>   how results are printed (default text)
+        text             for people
+        json             for programs
+        yml
+$ git remote add -h
+Usage: git remote add [flags] <name> <address>
+add a remote
+
+Arguments:
+  <name>      its name
+  <address>   where it is
+
+Flags:
+  -t, --track <text>   branches to follow
+      --fetch
+      --push
+      --key <text>     the key to sign in with (env GIT_KEY)
+  -h, --help           print this help
+
+Global flags:
+  -v, --verbose          say more (-vv: everything)
+  -f, --format <value>   how results are printed (default text)
+        text             for people
+        json             for programs
+        yml
+
+Examples:
+  git remote add origin https://example.com/x.git
+$ git help remote ad
+git remote: unknown command ad; did you mean add?
+try `git remote --help`
+$ git -V
+git 2.1.0
+-- mistakes in the types
+[]
+program: --one conflicts with nothing, which is no flag here
+program: two flags are named one
+program: two flags are -x
+program: <last> comes after <all>, which takes all the arguments
+program: <last> is required but comes after an optional argument

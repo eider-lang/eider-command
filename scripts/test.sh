@@ -39,5 +39,6 @@ if [ -n "$TSAN" ]; then
     echo "skip tsan runs ($TSAN): ${CC:-cc} cannot build a -fsanitize=thread program"
   fi
 fi
+sh tests/shell/run.sh || fail=1
 [ $fail = 0 ] && echo "ALL OK"
 exit $fail

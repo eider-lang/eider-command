@@ -1,65 +1,93 @@
-// command: shell completion scripts (bash, zsh, fish) for a record and for subcommands, and `help <command>`
+// command: what a shell is told (`__complete`), the scripts that ask, and the man pages
 import command
 import std.io
-import std.bytes
+import std.strings
 
-type Serve = {
-    @[command(help = "address to listen on", default = ":8080")] addr: String,
-    @[command(short = "w", help = "worker tasks", default = "4")] workers: i64,
-    @[command(short = "v", help = "log every request")] verbose: bool,
-    limit: Option[u32],
+@[derive(Value)]
+type Format =
+    | @[command(help = "for people")] Text
+    | @[command(help = "for programs")] Json
+
+type Add = {
+    @[command(positional, hint = "none", help = "its name")] name: String,
+    @[command(positional, hint = "dir")] into: Option[String],
+    @[command(short = "k", hint = "file", help = "the key to sign in with")] key: Option[String],
+    @[command(help = "kinds to take")] kinds: List[Format],
+    @[command(hidden)] trace: bool,
 }
 
-type ServeFlags = {
-    addr: String,
-    @[command(short = "w", default = "2")] workers: i64,
-}
+type RemoteCmd =
+    | @[command(help = "add a remote", examples = "tool remote add home /srv/x")] Add(o: Add)
+    | @[command(help = "remove a remote", deprecated = "use forget")] Remove
 
-type MigrateFlags = { steps: Option[i64], dry_run: bool }
+type Completions = { @[command(positional, help = "the shell")] shell: command.Shell }
 
 type Cmd =
-    | @[command(help = "run the server")] Serve(opts: ServeFlags)
-    | @[command(help = "apply migrations")] MigrateUp(opts: MigrateFlags)
+    | @[command(help = "work with remotes: add, remove")] Remote(c: RemoteCmd)
+    | @[command(help = "print the completions of a shell")] Completions(o: Completions)
+    | Report
 
-fn words(line: str) -> List[List[u8]] {
-    if line.len() == 0 { return List.new() }
-    bytes.split(line.bytes(), 32)
+@[command(help = "a tool", version = "1.0", details = "It does things.\n.And more - of them.")]
+type Tool = {
+    @[command(short = "f", global, default = "text", help = "how to print")] format: Format,
+    @[command(count, short = "v", global)] verbose: i64,
+    @[command(default = "true", help = "use colors")] color: bool,
+    @[command(help = "how many")] jobs: Option[u32],
+    @[command(subcommand)] cmd: Cmd,
+}
+
+/// The words before the one being typed, then `|` and that word.
+fn ask(shell: str, line: str) uses io {
+    print("{shell}: {line}")
+    let mut args: List[String] = List.new()
+    args.push(String.from("__complete"))
+    args.push(String.from(shell))
+    if let Some((before, typed)) = strings.split_once(line, "|") {
+        args.push(".{typed}")
+        for w in strings.fields(before) { args.push(w) }
+    }
+    let r: Result[Tool, command.Error] = command.parse_args("tool", args, List.new())
+    match r {
+        Ok(_) => print("parsed")
+        Err(e) => io.out(e.text.bytes())
+    }
 }
 
 fn main() uses io {
-    match command.parse_shell("fish") {
-        Some(_) => print("fish is a shell")
-        None => print("no")
-    }
-    match command.parse_shell("csh") {
-        Some(_) => print("csh is a shell")
-        None => print("csh is not a shell")
-    }
-    print("-- bash, flags of a record")
-    io.out(command.completion[Serve]("my-tool", command.Bash).bytes())
-    print("-- zsh, flags of a record")
-    io.out(command.completion[Serve]("my-tool", command.Zsh).bytes())
-    print("-- fish, flags of a record")
-    io.out(command.completion[Serve]("my-tool", command.Fish).bytes())
-    print("-- bash, subcommands")
-    io.out(command.subcommand_completion[Cmd]("tool", command.Bash).bytes())
-    print("-- zsh, subcommands")
-    io.out(command.subcommand_completion[Cmd]("tool", command.Zsh).bytes())
-    print("-- fish, subcommands")
-    io.out(command.subcommand_completion[Cmd]("tool", command.Fish).bytes())
-    print("-- help <command>")
-    let r: Result[command.Parsed[Cmd], command.Error] = command.subcommands("tool", "a tool", words("help migrate-up"))
+    ask("zsh", "|")
+    ask("zsh", "|r")
+    ask("zsh", "|--")
+    ask("zsh", "|--no")
+    ask("zsh", "--no-color |--no")
+    ask("zsh", "remote |")
+    ask("zsh", "help |")
+    ask("zsh", "help remote |a")
+    ask("zsh", "remote add |")
+    ask("zsh", "remote add home |")
+    ask("zsh", "remote add home /srv --trace |")
+    ask("zsh", "remote add -k |x")
+    ask("zsh", "remote add -v --key a |--")
+    ask("zsh", "remote add --kinds |text,j")
+    ask("zsh", "completions |p")
+    ask("zsh", "--format |")
+    ask("zsh", "--jobs |")
+    ask("zsh", "|--format=j")
+    ask("bash", "--format = |j")
+    ask("bash", "--format |=")
+    ask("bash", "nothing |")
+    print("-- the program asks through `parse` too")
+    let r: Result[command.Parsed[Add], command.Error] = command.parse("add", "", List["__complete".bytes(), "fish".bytes(), ".--k".bytes()])
     match r {
         Ok(_) => print("parsed")
-        Err(e) => {
-            print(e.help)
-            io.out(e.text.bytes())
-        }
+        Err(e) => print("{e.help} {strings.lines(e.text)}")
     }
-    print("-- help alone is the command list")
-    let r2: Result[command.Parsed[Cmd], command.Error] = command.subcommands("tool", "a tool", words("help"))
-    match r2 {
-        Ok(_) => print("parsed")
-        Err(e) => io.out(e.text.bytes())
+    print("-- shells")
+    for s in List["fish", "powershell"] { print(command.parse_shell(s).is_some()) }
+    print(command.parse_shell("csh").is_none())
+    print(strings.contains(command.completion_script("my-tool", command.Bash), "complete -F _my_tool my-tool"))
+    print("-- man pages")
+    for p in command.man_pages[Tool]("tool") {
+        print("== {p.file}")
+        io.out(p.text.bytes())
     }
 }

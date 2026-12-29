@@ -1,0 +1,105 @@
+//! command.man: manual pages (roff, `man` macros) from the command tree, one for each command.
+
+import command.help
+import command.tree
+import std.strings
+
+/// A page: the file to save it as (`tool-remote-add.1`) and its text.
+pub type Page = { file: String, text: String }
+
+/// `s` as roff text: `\` and `-` escaped, and no line that starts with a control character.
+fn esc(s: String) -> String {
+    let mut o = String.from("")
+    let mut start = true
+    for b in s.bytes() {
+        if start && (b == 46 || b == 39) { o.push_str("\\&") }
+        start = b == 10
+        if b == 92 { o.push_str("\\e") } else if b == 45 { o.push_str("\\-") } else { o.push_byte(b) }
+    }
+    o
+}
+
+/// The text of a list item, which must not be an empty line.
+fn body(s: String) -> String { if s.len() == 0 { String.from("\\&") } else { esc(s) } }
+
+fn paragraphs(inout o: String, text: String) {
+    for line in strings.lines(text) {
+        if line.len() == 0 { o.push_str(".PP\n") } else { o.append("{esc(line)}\n") }
+    }
+}
+
+fn flag_name(f: tree.Flag) -> String {
+    if f.positional { return "\\fI{esc(help.argument(f))}\\fR" }
+    let mut s = String.from("")
+    if f.short.len() > 0 { s.append("\\fB\\-{esc(f.short)}\\fR, ") }
+    s.append("\\fB\\-\\-{esc(help.listed(f))}\\fR")
+    if f.takes { s.append(" \\fI{esc(f.value)}\\fR") }
+    s
+}
+
+fn flag_list(inout o: String, title: str, n: tree.Node, positional: bool, only_global: bool) {
+    let mut first = true
+    for f in n.flags {
+        if !f.hidden && f.positional == positional && (f.global || !only_global) {
+            if first && title.len() > 0 { o.append(".SH {title}\n") }
+            first = false
+            o.append(".TP\n{flag_name(f)}\n{body(help.remarks(f))}\n")
+            if help.explained(f) {
+                for c in f.choices { o.append(".br\n{esc(c.name)}: {esc(c.help)}\n") }
+            }
+        }
+    }
+}
+
+fn page(path: List[tree.Node], loose: bool) -> Page {
+    let n = path[path.len() - 1].copy()
+    let mut title = String.from("")
+    for p in path {
+        if title.len() > 0 { title.push_str("-") }
+        title.append(p.name.copy())
+    }
+    let version = if path[0].version.len() > 0 { "{path[0].name} {path[0].version}" } else { path[0].name.copy() }
+    let mut o = ".TH \"{esc(strings.to_upper(title))}\" 1 \"\" \"{esc(version)}\"\n.SH NAME\n{esc(title)}"
+    if n.help.len() > 0 { o.append(" \\- {esc(n.help)}") }
+    o.append("\n.SH SYNOPSIS\n{esc(help.line(path, loose))}\n")
+    if n.details.len() > 0 {
+        o.push_str(".SH DESCRIPTION\n")
+        paragraphs(inout o, n.details)
+    }
+    let mut first = true
+    for s in n.subs {
+        if !s.hidden {
+            if first { o.push_str(".SH COMMANDS\n") }
+            first = false
+            o.append(".TP\n\\fB{esc(s.name)}\\fR\n{body(help.about(s))}\n")
+        }
+    }
+    flag_list(inout o, "ARGUMENTS", n, true, false)
+    o.push_str(".SH OPTIONS\n")
+    flag_list(inout o, "", n, false, false)
+    for i in 0..path.len() - 1 { flag_list(inout o, "", path[i], false, true) }
+    if path.len() == 1 && n.version.len() > 0 { o.push_str(".TP\n\\fB\\-V\\fR, \\fB\\-\\-version\\fR\nprint the version\n") }
+    o.push_str(".TP\n\\fB\\-\\-help\\fR\nprint the help\n")
+    if n.examples.len() > 0 {
+        o.append(".SH EXAMPLES\n.nf\n{esc(n.examples)}\n.fi\n")
+    }
+    Page("{title}.1", o)
+}
+
+fn walk(inout out: List[Page], path: List[tree.Node], loose: bool) {
+    out.push(page(path, loose))
+    for s in path[path.len() - 1].subs.copy() {
+        if !s.hidden {
+            let mut down = path.copy()
+            down.push(s.copy())
+            walk(inout out, down, loose)
+        }
+    }
+}
+
+/// The page of the program, then one for each command below it.
+pub fn pages(root: tree.Node, loose: bool) -> List[Page] {
+    let mut out: List[Page] = List.new()
+    walk(inout out, List[root], loose)
+    out
+}

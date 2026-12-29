@@ -1,0 +1,190 @@
+//! command.tree: a program's command line as data. `command` builds a `Node` from the types; reading
+//! the words (`command.scan`), the help, the man pages and the completions all work from it.
+
+import std.strings
+
+/// One of a flag's fixed values.
+pub type Choice = { name: String, help: String }
+
+/// A flag, or with `positional` an argument.
+pub type Flag = {
+    name: String,
+    short: String,
+    aliases: List[String],
+    help: String,
+    /// What stands for the value in the help: `<integer>`.
+    value: String,
+    default: String,
+    env: String,
+    section: String,
+    deprecated: String,
+    /// What a shell completes the value with: "file", "dir" or "none".
+    hint: String,
+    conflicts: List[String],
+    requires: List[String],
+    choices: List[Choice],
+    required: bool,
+    /// Followed by a value (not a bool, not counted).
+    takes: bool,
+    count: bool,
+    repeated: bool,
+    positional: bool,
+    global: bool,
+    hidden: bool,
+}
+
+/// A command: the program itself, or one of its subcommands.
+pub type Node = {
+    name: String,
+    aliases: List[String],
+    help: String,
+    details: String,
+    examples: String,
+    version: String,
+    deprecated: String,
+    hidden: bool,
+    flags: List[Flag],
+    subs: List[Node],
+    /// One of `subs` has to be given.
+    must: bool,
+}
+
+/// Where a flag was found in a `Node`: its position, and whether it was written `--no-name`.
+pub type Hit = { flag: usize, negated: bool }
+
+pub fn is(a: String, b: str) -> bool { a == String.from(b) }
+
+/// A field or variant name as it is written on the command line: `max_conns` is `max-conns`, `MigrateUp` is
+/// `migrate-up`.
+pub fn kebab(name: str) -> String {
+    let mut out = String.from("")
+    for b in name.bytes() {
+        if b == 95 { out.push_byte(45) } else if b >= 65 && b <= 90 {
+            if out.len() > 0 { out.push_byte(45) }
+            out.push_byte(b + 32)
+        } else { out.push_byte(b) }
+    }
+    out
+}
+
+/// The parts of a comma-separated attribute value.
+pub fn names(list: str) -> List[String] {
+    let mut out: List[String] = List.new()
+    for part in strings.split(list, ",") {
+        let t = strings.trim(part)
+        if t.len() > 0 { out.push(t) }
+    }
+    out
+}
+
+pub fn has(list: List[String], name: String) -> bool {
+    for x in list {
+        if x == name { return true }
+    }
+    false
+}
+
+/// A flag as messages name it: `--name`, or `<name>` for an argument.
+pub fn shown(f: Flag) -> String { if f.positional { "<{f.name}>" } else { "--{f.name}" } }
+
+/// The flag `name` (without its dashes) of `n`.
+pub fn long(n: Node, name: String) -> Option[Hit] {
+    for i in 0..n.flags.len() {
+        if !n.flags[i].positional && (n.flags[i].name == name || has(n.flags[i].aliases, name)) { return Some(Hit(i, false)) }
+    }
+    match strings.strip_prefix(name, "no-") {
+        Some(rest) => {
+            for i in 0..n.flags.len() {
+                let plain = !n.flags[i].positional && !n.flags[i].takes && !n.flags[i].count
+                if plain && (n.flags[i].name == rest || has(n.flags[i].aliases, rest)) { return Some(Hit(i, true)) }
+            }
+        }
+        None => {}
+    }
+    None
+}
+
+/// The flag of `n` with the short name `c`.
+pub fn short(n: Node, c: String) -> Option[Hit] {
+    for i in 0..n.flags.len() {
+        if !n.flags[i].positional && n.flags[i].short.len() > 0 && n.flags[i].short == c { return Some(Hit(i, false)) }
+    }
+    None
+}
+
+/// The subcommand `name` of `n`.
+pub fn sub(n: Node, name: String) -> Option[usize] {
+    for i in 0..n.subs.len() {
+        if n.subs[i].name == name || has(n.subs[i].aliases, name) { return Some(i) }
+    }
+    None
+}
+
+fn least(a: usize, b: usize) -> usize { if a < b { a } else { b } }
+
+/// How many letters have to be added, removed, changed or swapped with their neighbour to get from `a` to `b`.
+fn distance(a: List[u8], b: List[u8]) -> usize {
+    let mut before: List[usize] = List.new()
+    let mut last: List[usize] = List.new()
+    for j in 0..b.len() + 1 { last.push(j) }
+    for i in 1..a.len() + 1 {
+        let mut row: List[usize] = List.new()
+        row.push(i)
+        for j in 1..b.len() + 1 {
+            let change: usize = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            let mut d = least(least(last[j] + 1, row[j - 1] + 1), last[j - 1] + change)
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { d = least(d, before[j - 2] + 1) }
+            row.push(d)
+        }
+        before = last
+        last = row
+    }
+    last[b.len()]
+}
+
+/// The one of `list` that `word` was probably meant to be.
+pub fn near(word: String, list: List[String]) -> Option[String] {
+    let mut best: Option[String] = None
+    // a third of the letters may be wrong
+    let mut left = (word.len() + 2) / 3 + 1
+    if word.len() == 0 || word.len() > 64 { return None }
+    for x in list {
+        let d: usize = if word.len() >= 3 && strings.starts_with(x, word) { 1 } else { distance(word.bytes(), x.bytes()) }
+        if d < left && d < x.len() {
+            left = d
+            best = Some(x.copy())
+        }
+    }
+    best
+}
+
+/// `; did you mean ...?` for `word`, or nothing. `dashes` goes before the name.
+pub fn hint(word: String, list: List[String], dashes: str) -> String {
+    match near(word, list) {
+        Some(x) => "; did you mean {dashes}{x}?"
+        None => String.from("")
+    }
+}
+
+/// The names of the flags of `n` a user may be told about.
+pub fn flag_names(n: Node, only_global: bool) -> List[String] {
+    let mut out: List[String] = List.new()
+    for f in n.flags {
+        if !f.positional && !f.hidden && (f.global || !only_global) { out.push(f.name.copy()) }
+    }
+    out
+}
+
+pub fn sub_names(n: Node) -> List[String] {
+    let mut out: List[String] = List.new()
+    for s in n.subs {
+        if !s.hidden { out.push(s.name.copy()) }
+    }
+    out
+}
+
+pub fn choice_names(list: List[Choice]) -> List[String] {
+    let mut out: List[String] = List.new()
+    for c in list { out.push(c.name.copy()) }
+    out
+}

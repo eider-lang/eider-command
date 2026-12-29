@@ -1,0 +1,40 @@
+// The program that tests/shell/run.sh completes in real shells; also a complete example of `command.read`.
+import command
+import std.io
+
+@[derive(Value)]
+type Format =
+    | @[command(help = "for people")] Text
+    | @[command(help = "for programs")] Json
+
+type Add = {
+    @[command(positional, hint = "none", help = "its name")] name: String,
+    @[command(short = "k", hint = "file", help = "the key to sign in with", env = "MY_TOOL_KEY")] key: Option[String],
+    @[command(hint = "dir")] into: Option[String],
+}
+
+type RemoteCmd =
+    | @[command(help = "add a remote: its name first")] Add(o: Add)
+    | @[command(help = "remove a remote")] Remove
+
+type Completions = { @[command(positional, help = "the shell")] shell: command.Shell }
+
+type Cmd =
+    | @[command(help = "work with remotes")] Remote(c: RemoteCmd)
+    | @[command(help = "print the completions of a shell")] Completions(o: Completions)
+
+@[command(help = "a tool", version = "1.0")]
+type Tool = {
+    @[command(short = "f", global, default = "text", help = "how to print")] format: Format,
+    @[command(deprecated = "use --format json", global)] json: bool,
+    @[command(subcommand)] cmd: Cmd,
+}
+
+fn main() uses io {
+    let t: Tool = command.read()
+    match t.cmd {
+        Remote(Add(a)) => print("add {a.name} {a.key}")
+        Remote(Remove) => print("remove")
+        Completions(o) => io.out(command.completion_script("my-tool", o.shell).bytes())
+    }
+}

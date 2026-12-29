@@ -1,0 +1,177 @@
+//! command.complete: what a shell offers while a command line is typed.
+//!
+//! The script a shell loads (`script`) is a few lines that run the program itself, `tool __complete <shell>
+//! .<word being typed> <words before it>...`, and `answer` replies: a line `:files`, `:dirs` or `:none` (what else the
+//! shell should offer), then one line for each candidate, with its help after a tab. So the completions
+//! always fit the program that is installed, and all the rules are here and not in five shell languages.
+
+import command.scan
+import command.tree
+import std.strings
+
+/// The first argument of the requests that the shell scripts make.
+pub const REQUEST: str = "__complete"
+
+type Item = { word: String, help: String }
+
+type Offer = { items: List[Item], files: str }
+
+fn one_line(s: String) -> String { strings.join(strings.fields(s), " ") }
+
+fn add(inout o: Offer, before: String, word: String, help: String, typed: String) {
+    let w = strings.join(List[before, word], "")
+    if strings.starts_with(w, typed) { o.items.push(Item(w, one_line(help))) }
+}
+
+/// The values of `f`, each after `before` (`--format=`).
+fn add_values(inout o: Offer, f: tree.Flag, before: String, typed: String) {
+    // the last of a comma-separated list
+    let mut start = before.copy()
+    if f.repeated && !f.positional {
+        let list = typed.slice(start.len(), typed.len())
+        if let Some(at) = strings.rfind(list, ",") { start = typed.slice(0, start.len() + at + 1) }
+    }
+    for c in f.choices { add(inout o, start, c.name, c.help, typed) }
+    if tree.is(f.hint, "file") || (f.hint.len() == 0 && f.choices.len() == 0 && tree.is(f.value, "text")) { o.files = ":files" }
+    if tree.is(f.hint, "dir") { o.files = ":dirs" }
+}
+
+fn add_flags(inout o: Offer, s: scan.Scan, typed: String) {
+    let top = s.levels.len() - 1
+    let dashes = String.from("--")
+    for l in 0..s.levels.len() {
+        let n = s.levels[l].node.copy()
+        for i in 0..n.flags.len() {
+            let f = n.flags[i].copy()
+            let again = !s.levels[l].slots[i].seen || f.repeated || f.count
+            if !f.positional && !f.hidden && f.deprecated.len() == 0 && again && (l == top || f.global) {
+                let on = !f.takes && !f.count && tree.is(f.default, "true")
+                if !on { add(inout o, dashes, f.name, f.help, typed) }
+                if !f.takes && !f.count && (on || strings.starts_with(typed, "--no")) { add(inout o, String.from("--no-"), f.name, f.help, typed) }
+            }
+        }
+    }
+    add(inout o, dashes, String.from("help"), String.from("print the help"), typed)
+    if s.levels[0].node.version.len() > 0 && top == 0 { add(inout o, dashes, String.from("version"), String.from("print the version"), typed) }
+}
+
+fn add_commands(inout o: Offer, n: tree.Node, typed: String) {
+    let none = String.from("")
+    for s in n.subs {
+        if !s.hidden && s.deprecated.len() == 0 { add(inout o, none, s.name, s.help, typed) }
+    }
+}
+
+/// What can stand where `typed` is, after the words that `s` has read.
+fn offer(s: scan.Scan, typed: String) -> Offer {
+    let mut o = Offer(List.new(), ":none")
+    let none = String.from("")
+    let top = s.levels.len() - 1
+    if s.stuck { return o }
+    if s.listing {
+        add_commands(inout o, s.levels[top].node, typed)
+        return o
+    }
+    if s.help || s.version { return o }
+    match s.waits {
+        Some((l, i)) => {
+            add_values(inout o, s.levels[l].node.flags[i], none, typed)
+            return o
+        }
+        None => {}
+    }
+    if !s.plain && strings.starts_with(typed, "-") {
+        match strings.split_once(typed, "=") {
+            Some((name, _value)) => {
+                for l in 0..s.levels.len() {
+                    let n = s.levels[l].node.copy()
+                    if let Some(h) = tree.long(n, strings.trim_prefix(name, "--")) {
+                        if n.flags[h.flag].takes && (l == top || n.flags[h.flag].global) { add_values(inout o, n.flags[h.flag], "{name}=", typed) }
+                    }
+                }
+            }
+            None => add_flags(inout o, s, typed)
+        }
+        return o
+    }
+    let n = s.levels[top].node.copy()
+    if !s.plain {
+        add_commands(inout o, n, typed)
+        if n.subs.len() > 0 { add(inout o, none, String.from("help"), String.from("print the help of a command"), typed) }
+    }
+    let mut k: usize = 0
+    for f in n.flags {
+        if f.positional {
+            if k == s.levels[top].next { add_values(inout o, f, none, typed) }
+            k += 1
+        }
+    }
+    if typed.len() == 0 && o.items.len() == 0 && tree.is(String.from(o.files), ":none") && !s.plain { add_flags(inout o, s, typed) }
+    o
+}
+
+/// The reply to a request: `args` are the program's arguments after `__complete`.
+pub fn answer(root: tree.Node, args: List[String]) -> String {
+    if args.len() < 2 || args[1].len() == 0 { return String.from(":none\n") }
+    let bash = tree.is(args[0], "bash")
+    let mut words: List[String] = List.new()
+    for i in 2..args.len() { words.push(args[i].copy()) }
+    words.push(args[1].slice(1, args[1].len()))
+    if bash { words = joined(words) }
+    let typed = words[words.len() - 1].copy()
+    words.pop()
+    let o = offer(scan.scan(root, words, true), typed)
+    // bash replaces only what follows the `=`
+    let mut skip: usize = 0
+    if bash && strings.starts_with(typed, "--") {
+        if let Some(at) = strings.find(typed, "=") { skip = at + 1 }
+    }
+    let mut out = "{o.files}\n"
+    for i in o.items { out.append("{i.word.slice(skip, i.word.len())}\t{i.help}\n") }
+    out
+}
+
+/// Bash makes three words of `--name=value`.
+fn joined(words: List[String]) -> List[String] {
+    let mut out: List[String] = List.new()
+    let mut glue = false
+    for w in words {
+        let last = out.len()
+        if glue {
+            out[last - 1].append(w.copy())
+            glue = false
+        } else if tree.is(w, "=") && last > 0 && strings.starts_with(out[last - 1], "--") {
+            out[last - 1].push_str("=")
+            glue = true
+        } else { out.push(w.copy()) }
+    }
+    out
+}
+
+/// The program's name as the name of a shell function.
+fn ident(program: str) -> String {
+    let mut o = String.from("")
+    for b in program.bytes() {
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        o.push_byte(if ok { b } else { 95 })
+    }
+    o
+}
+
+// PROGRAM and IDENT stand for the program and its name as a function's
+const BASH: str = comptime embed("shell/complete.bash")
+const ZSH: str = comptime embed("shell/complete.zsh")
+const FISH: str = comptime embed("shell/complete.fish")
+const POWERSHELL: str = comptime embed("shell/complete.ps1")
+
+/// The script for a shell: "bash", "zsh", "fish" or "powershell".
+pub fn script(shell: str, program: str) -> String {
+    let mut text = String.from(match shell {
+            "bash" => BASH
+            "zsh" => ZSH
+            "fish" => FISH
+            _ => POWERSHELL
+        })
+    text = strings.replace(text, "PROGRAM", program)
+    strings.replace(text, "IDENT", ident(program))
+}
