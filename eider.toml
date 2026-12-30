@@ -1,5 +1,5 @@
 [package]
 name = "command"
-version = "0.11.2"
-eider = "0.11"
+version = "0.12.0"
+eider = "0.12"
 description = "A program's command line derived from a record type: flags, subcommands, generated help, shell completions"

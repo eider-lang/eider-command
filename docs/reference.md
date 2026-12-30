@@ -66,9 +66,7 @@ with `parse`, `kind` (its name in the help) and `fallback` (any value; it is use
 - the program has to be on the PATH (or be typed with its path), and must not print anything before it reads its command line;
 - the answers are always those of the installed version.
 
-`completion` and `subcommand_completion` are the names of 0.11.1 for the same function.
-
 ## Coming from 0.11.1
 
-Everything that compiled still does, except a `match` on `command.Shell`, which has `PowerShell` now. The texts of the help and the messages changed. A completion script has to be
+`completion` and `subcommand_completion` are now `completion_script`, and a `match` on `command.Shell` needs an arm for `PowerShell`. The texts of the help and the messages changed. A completion script has to be
 made once more.

@@ -3,6 +3,11 @@
 eider-command's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
+## 0.12.0
+
+- **Breaking:** `completion` and `subcommand_completion`, the old names of `completion_script`, are gone.
+- For Eider 0.12: the version and the `eider` series move to 0.12 with the toolchain.
+
 ## 0.11.2
 
 - `command.read()` is all a program needs: its options as your type, from the command line and the environment. `try_read` and `parse_args` are the same for programs

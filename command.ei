@@ -686,8 +686,3 @@ pub fn completion_script(program: str, shell: Shell) -> String {
         }, program)
 }
 
-/// `completion_script`, under its name of 0.11.1 and earlier.
-pub fn completion[T](program: str, shell: Shell) -> String { completion_script(program, shell) }
-
-/// `completion_script`, under its name of 0.11.1 and earlier.
-pub fn subcommand_completion[C](program: str, shell: Shell) -> String { completion_script(program, shell) }
