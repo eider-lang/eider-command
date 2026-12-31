@@ -9,6 +9,8 @@ with (`eider` in eider.toml), the PATCH its own.
   several rows, with a history (in a file if you want), Ctrl-R, completion with Tab, and your own key bindings. `key` reads one key.
   `print` writes above a prompt that waits, from any task. A prompt can end with a token or a deadline, and can drop what was typed ahead. The terminal is as
   before however the program ends. Linux, macOS and Windows; without a terminal, prompts read plain lines. Needs Eider 0.12.6.
+- The package now uses `clock` and `fs` too, for the prompts: a time limit, and a history in a file. When your `eider.toml` lists what it may use,
+  `eider fetch` asks for these once: accept with `eider fetch --grant command`.
 
 ## 0.12.0
 
