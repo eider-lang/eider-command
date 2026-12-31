@@ -43,6 +43,17 @@ fn same_in_pieces(b: List[u8]) -> bool {
     e.next(true).is_none()
 }
 
+// a paste whose end does not come: Ctrl-C alone ends it
+fn cut_off() -> bool {
+    let mut d = keys.decoder()
+    d.feed("\x1b[200~some".bytes())
+    let before = d.next(true).is_none()
+    d.feed(List[120, 3])
+    let inside = d.next(true).is_none()
+    d.feed(List[3])
+    before && inside && d.next(false).unwrap().name() == String.from("ctrl-c") && d.next(true).is_none()
+}
+
 fn show(b: edit.Buffer) uses io {
     let t = "{b.text.slice(0, b.at)}^{b.text.slice(b.at, b.text.len())}"
     print(strings.replace(t, "\n", "|"))
@@ -62,8 +73,10 @@ fn main() uses io {
         "\x1b",
         "\x1b\x1b[A",
         "\x1b[",
+        "\x1b[99999999999999999999u\x1b[1;9223372036854775809Aa",
     ]
     for l in lines { print("{names(l.bytes())} {same_in_pieces(l.bytes())}") }
+    print(cut_off())
     // Ctrl-Space, and bytes that are no text
     print(names(List[0]))
     print(names(List[0xff, 97, 0xc3, 97, 0xe2, 0x82]) == String.from("\u{fffd} a \u{fffd} a \u{fffd}"))

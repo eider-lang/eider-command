@@ -16,6 +16,7 @@ import command.edit
 import command.keys
 import command.screen
 import command.width
+import std.bytes
 import std.env
 import std.fd
 import std.fs
@@ -38,23 +39,31 @@ type Past = { lines: List[String] }
 /// A history that ends with the program.
 pub fn history() -> History { History(sync.lock(Past(List.new())), List.new(), 1000) }
 
-/// A history in the file `path`, which only its owner can read. A file that is not there yet is an empty history.
+/// A history in the file `path`. Only its owner can read the file then, also when it was there before. A file that is not there yet is an
+/// empty history. Its oldest lines go when there are many.
 pub fn history_file(path: List[u8]) -> Result[History, ioerror.Error] uses fs {
     let h = History(sync.lock(Past(List.new())), path, 1000)
     let b = match fs.read(path) {
         Ok(b) => b
         Err(e) => if e.kind == ioerror.NotFound { return Ok(h) } else { return Err(e) }
     }
+    // (not a device such as /dev/null)
+    let file = fs.stat(path)?.kind == fd.FILE
+    if file { fs.chmod(path, 0x180)? }
     let mut lines: List[String] = List.new()
     for l in strings.lines(utf8.lossy(b)) { lines.push(unescaped(l)) }
     let n = lines.len()
     if n > h.max {
         lines = lines.slice(n - h.max, n)
         // (not at every start)
-        if n > h.max * 2 {
+        if file && n > h.max * 2 {
             let mut all = String.from("")
             for l in lines { all.append("{escaped(l)}\n") }
-            fs.write_mode(path, all.bytes(), 0x180)?
+            // (a new file in its place, so that a crash leaves one of the two; a link stays a link)
+            let real = fs.canonical(path)?
+            let new = bytes.concat(real, ".new".bytes())
+            fs.write_mode(new, all.bytes(), 0x180)?
+            fs.rename(new, real)?
         }
     }
     h.st.modify(|inout p: Past| -> () { p.lines = lines })
@@ -132,9 +141,11 @@ impl Line {
     /// Your own key bindings: `f` says what a key does, and None leaves it as it is in `usual_action`.
     fn with_keys(self, f: fn(keys.Key) -> Option[edit.Action]) -> Line { Line(self.prompt, self.more, self.text, self.history, self.complete, Some(f), self.secret, self.single) }
     /// Shows nothing of what is typed, and keeps it out of the history.
-    fn hidden(self) -> Line { Line(self.prompt, self.more, self.text, None, None, self.keys, true, true) }
-    /// Never more than one line: new lines in pasted text are spaces.
+    fn hidden(self) -> Line { Line(self.prompt, self.more, self.text, self.history, self.complete, self.keys, true, true) }
+    /// Never more than one line: new lines in pasted text, in the history and in what Tab offers are spaces.
     fn one(self) -> Line { Line(self.prompt, self.more, self.text, self.history, self.complete, self.keys, self.secret, true) }
+    // as this line can have it
+    fn fit(self, s: String) -> String { if self.single { strings.replace(s, "\n", " ") } else { s } }
 }
 
 /// How `ask` ended: the line was sent; Ctrl-C; the time was up or the token was cancelled; or Ctrl-D in an empty line, or no more input.
@@ -171,7 +182,7 @@ pub fn usual_action(k: keys.Key) -> edit.Action {
 type Shown = { paper: Option[screen.Paper], keys: keys.Decoder }
 
 /// The terminal that prompts are shown on. Copies are the same one. One prompt waits at a time.
-pub type Console = { out: i32, live: bool, st: sync.Lock[Shown], stop: task.Token, fresh: bool }
+pub type Console = { out: i32, live: bool, st: sync.Lock[Shown], stop: task.CancellationToken, fresh: bool }
 
 /// The program's terminal: its input, and its output, or its error output when the output goes elsewhere.
 pub fn open() -> Console uses io {
@@ -190,7 +201,7 @@ type Look = { query: String, at: usize, found: Option[String] }
 
 impl Console {
     /// The same terminal, with prompts that end when `stop` is cancelled or its time is up.
-    fn until(self, stop: task.Token) -> Console { Console(self.out, self.live, self.st, stop, self.fresh) }
+    fn until(self, stop: task.CancellationToken) -> Console { Console(self.out, self.live, self.st, stop, self.fresh) }
     /// The same terminal, with prompts that drop what was typed before they were shown: for a question that must not be answered by
     /// something that was typed ahead.
     fn fresh(self) -> Console { Console(self.out, self.live, self.st, self.stop, true) }
@@ -272,7 +283,7 @@ impl Console {
                     (k, s.keys.waiting())
                 })
             if let Some(k) = k { return Ok(Pressed(k)) }
-            match t.next_unless(self.stop, if part { time.after_ms(50) } else { dl })? {
+            match t.next_cancellable(self.stop, if part { time.after_ms(50) } else { dl })? {
                 term.Input(b) => self.st.modify(|inout s: Shown| -> () { s.keys.feed(b) })
                 term.Resized(_) => return Ok(Sized)
                 term.TimedOut => {
@@ -303,15 +314,12 @@ impl Console {
         Ok(None)
     }
 
-    /// Asks for a line, which can be edited. An error only when the terminal can't be used.
+    /// Asks for a line, which can be edited. An error only when the terminal can't be used: a line that can't be written to the history's
+    /// file is in the history until the program ends.
     fn ask(self, l: Line) -> Result[Answer, ioerror.Error] uses io, fs, clock {
         let a = if self.live { self.edit(l)? } else { self.pipe(l)? }
-        match a {
-            Sent(s) => match l.history {
-                Some(h) => { h.add(s)? }
-                None => {}
-            }
-            _ => {}
+        if let Sent(s) = a {
+            if let Some(h) = l.history { if !l.secret { let _ = h.add(s) } }
         }
         Ok(a)
     }
@@ -367,10 +375,10 @@ impl Console {
     fn edit(self, l: Line) -> Result[Answer, ioerror.Error] uses io, clock {
         let t = self.raw()?
         let past = match l.history {
-            Some(h) => h.lines()
+            Some(h) => if l.secret { List.new() } else { h.lines() }
             None => List.new()
         }
-        let mut b = edit.buffer(l.text)
+        let mut b = edit.buffer(l.fit(l.text))
         let mut at = past.len()
         let mut draft = String.from("")
         let mut below: List[String] = List.new()
@@ -430,14 +438,15 @@ impl Console {
                     _ => {}
                 }
                 if let Some(x) = s.found {
-                    b.set(x)
+                    if at == past.len() { draft = b.text }
+                    b.set(l.fit(x))
                     at = s.at
                 }
                 if k.name() == String.from("escape") || k.name() == String.from("ctrl-g") { continue }
             }
             if l.single {
                 match a {
-                    edit.Insert(x) => { a = edit.Insert(strings.replace(x, "\n", " ")) }
+                    edit.Insert(x) => { a = edit.Insert(l.fit(x)) }
                     edit.Newline => { a = edit.Nothing }
                     _ => {}
                 }
@@ -452,15 +461,15 @@ impl Console {
                 edit.Send => { answer = Some(Sent(b.text)) }
                 edit.Interrupt => { answer = Some(Interrupted(b.text)) }
                 edit.EndOfInput => if b.text.is_empty() { answer = Some(Ended) } else { b.act(edit.DeleteRight) }
-                edit.Complete => if let Some(f) = l.complete { below = complete(f, inout b, self.size().0) }
+                edit.Complete => if let Some(f) = l.complete { if !l.secret { below = complete(l, f, inout b, self.size().0) } }
                 edit.Older => if at > 0 {
                     if at == past.len() { draft = b.text }
                     at -= 1
-                    b.set(past[at])
+                    b.set(l.fit(past[at]))
                 }
                 edit.Newer => if at < past.len() {
                     at += 1
-                    b.set(if at == past.len() { draft } else { past[at] })
+                    b.set(if at == past.len() { draft } else { l.fit(past[at]) })
                 }
                 edit.Search => if past.len() > 0 { search = Some(Look(String.from(""), past.len(), None)) }
                 edit.ClearScreen => self.st.modify(|inout s: Shown| -> () {
@@ -611,7 +620,7 @@ fn fitted(s: String, cols: usize) -> String {
     "{out}\u{2026}"
 }
 
-fn complete(f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols: usize) -> List[String] {
+fn complete(l: Line, f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols: usize) -> List[String] {
     let c = f(b.text, b.at)
     if c.from > b.at { return List.new() }
     let typed = b.text.slice(c.from, b.at)
@@ -620,7 +629,7 @@ fn complete(f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols: usize) 
     if words.is_empty() { return words }
     let mut same = words[0].copy()
     for w in words { same = common(same, w) }
-    if same.len() > typed.len() { b.replace(c.from, b.at, same) }
+    if same.len() > typed.len() { b.replace(c.from, b.at, l.fit(same)) }
     if words.len() == 1 { List.new() } else { table(words, cols) }
 }
 

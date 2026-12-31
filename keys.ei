@@ -72,9 +72,9 @@ impl Key {
 fn plain(c: Code) -> Key { Key(c, false, false, false) }
 
 /// Turns bytes into keys. A key can come in pieces, so bytes that are not a whole key yet stay until the rest is there.
-pub type Decoder = { buf: List[u8], pasting: bool }
+pub type Decoder = { buf: List[u8], pasting: bool, seen: usize }
 
-pub fn decoder() -> Decoder { Decoder(List.new(), false) }
+pub fn decoder() -> Decoder { Decoder(List.new(), false, 0) }
 
 const PASTE_END: str = "\x1b[201~"
 
@@ -82,8 +82,14 @@ const PASTE_END: str = "\x1b[201~"
 type Step = | More | Skip(usize) | Got(Key, usize)
 
 impl Decoder {
-    /// Bytes that were read from the terminal.
-    fn feed(inout self, b: List[u8]) { bytes.append(inout self.buf, b) }
+    /// Bytes that were read from the terminal. In a paste whose end never comes, Ctrl-C on its own drops it and is a key again.
+    fn feed(inout self, b: List[u8]) {
+        if self.pasting && b == List[3] {
+            self.pasting = false
+            self.buf = List.new()
+        }
+        bytes.append(inout self.buf, b)
+    }
 
     /// Whether there are bytes that are not a whole key yet: Esc alone, for example, which can be the key or the start of an arrow. Wait a moment
     /// (50 ms) for more, and call `next(true)` when none comes.
@@ -93,16 +99,27 @@ impl Decoder {
     fn next(inout self, done: bool) -> Option[Key] {
         while self.buf.len() > 0 {
             if self.pasting {
-                let end = bytes.find(self.buf, PASTE_END.bytes(), 0)?
+                // (a long paste comes in many pieces: only the new one is looked through, and what can be the start of the end before it)
+                let mark = PASTE_END.bytes()
+                let end = match bytes.find(self.buf, mark, self.seen) {
+                    Some(i) => i
+                    None => {
+                        self.seen = if self.buf.len() > mark.len() { self.buf.len() - mark.len() } else { 0 }
+                        return None
+                    }
+                }
                 let text = pasted(self.buf.slice(0, end))
-                self.drop(end + PASTE_END.len())
+                self.drop(end + mark.len())
                 self.pasting = false
                 return Some(plain(Paste(text)))
             }
             match step(self.buf, done) {
                 More => return None
                 Skip(n) => {
-                    if bytes.starts_with(self.buf, "\x1b[200~".bytes()) { self.pasting = true }
+                    if bytes.starts_with(self.buf, "\x1b[200~".bytes()) {
+                        self.pasting = true
+                        self.seen = 0
+                    }
                     self.drop(n)
                 }
                 Got(k, n) => {
@@ -162,7 +179,9 @@ fn sequence(b: List[u8]) -> Step {
     let mut nums: List[i64] = List.new()
     for part in bytes.split(b.slice(2, i), 59) {
         // (after a colon there are details)
-        nums.push(bytes.parse_u64(bytes.split(part, 58)[0]).unwrap_or(1) as i64)
+        let n = bytes.parse_u64(bytes.split(part, 58)[0]).unwrap_or(1)
+        // (no key has a number like that, and it has to fit)
+        nums.push(if n > 0xffffff { 0xffffff } else { n as i64 })
     }
     let first = if nums.len() > 0 { nums[0] } else { 1 }
     let mods = if nums.len() > 1 && nums[1] > 0 { nums[1] - 1 } else { 0 }

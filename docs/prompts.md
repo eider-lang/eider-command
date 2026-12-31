@@ -21,7 +21,8 @@ It uses `io`, `fs` (for a history in a file) and `clock`.
 | `c.choose("Which?", options)?` | a list to go through with the arrows, or to make shorter by typing: the index of the choice |
 | `c.key(time.never())?` | the next key, without Enter: `Some(key)`, or `None` when the time was up |
 
-These end with an error when there is no answer. `e.kind` says why: `Interrupted` for Ctrl-C, `UnexpectedEof` for Ctrl-D or the end of the input.
+These end with an error when there is no answer. `e.kind` says why: `Interrupted` for Ctrl-C, `UnexpectedEof` for Ctrl-D or the end of the input. Only `key` is different: Ctrl-C and
+Ctrl-D are keys there, with the names `ctrl-c` and `ctrl-d`.
 
 **A question that must not be answered by accident:** `c.fresh().confirm(...)` drops what was typed before the question was on the screen.
 
@@ -44,7 +45,7 @@ while true {
 
 `Interrupted` and `Stopped` have what was typed so far. `line(...).with_text(text)` begins with it again.
 
-**History.** `prompt.history()` ends with the program, `history_file` keeps it in a file that only its owner can read. A line that begins with a space is not kept, so
+**History.** `prompt.history()` ends with the program, `history_file` keeps it in a file, and lets only its owner read that file. A line that begins with a space is not kept, so
 that is the way to leave out a secret.
 
 **Completion.** Your function gets the text and the byte that the cursor is before, and says from where on it has words. Words that don't begin with what is there are

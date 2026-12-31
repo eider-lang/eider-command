@@ -3,6 +3,7 @@ import command.edit
 import command.keys
 import command.prompt
 import command.width
+import core.sys
 import std.bytes
 import std.child
 import std.env
@@ -67,6 +68,7 @@ fn asker(dir: List[u8]) -> Result[(), ioerror.Error] uses io, fs, clock, threads
     print("name <{name}>")
     let word = c.password("Password: ")?
     print("password <{word}>")
+    print(said(c.ask(prompt.line("Again: ").with_text("a\nb").hidden().with_history(h).with_completion(words))?))
     let sure = c.confirm("Sure?", Some(false))?
     print("sure {sure}")
     print("ahead")
@@ -252,10 +254,14 @@ fn main() -> Result[(), ioerror.Error] uses io, fs, net, clock, threads {
     s.shows("the arrow: the line before", List["> commit push"], 0, 13)
     s.types("\x1b[B")
     s.shows("and back", List["> dra"], 0, 5)
-    s.types("\x15\x12ab")
+    s.types("\x15dr\x12ab")
     s.shows("search", List["search ab: [g]", "  x", "  yab_h\u{e9}llo \u{65e5}! and more text"], 2, 9)
     s.types("\x7f\x7fpush\x1b[D")
     s.shows("search again, and take it", List["> commit push"], 0, 12)
+    s.types("\x1b[B")
+    s.shows("what was typed before the search", List["> dr"], 0, 4)
+    s.types("\x1b[A")
+    s.shows("and what it found again", List["> commit push"], 0, 13)
     s.types("\x03")
     s.shows("Ctrl-C", List["> commit push", "interrupted <commit push>", ">"], 0, 2)
     s.types("\x04")
@@ -265,7 +271,9 @@ fn main() -> Result[(), ioerror.Error] uses io, fs, net, clock, threads {
     s.types("\x1b[200~Ann\nLee\x1b[201~\r")
     s.shows("a name", List["Name: Ann Lee", "name <Ann Lee>", "Password:"], 0, 10)
     s.types("s3cret\r")
-    s.shows("a password", List["Password:", "password <s3cret>", "Sure? [y/N]"], 0, 12)
+    s.shows("a password", List["Password:", "password <s3cret>", "Again:"], 0, 7)
+    s.types("\x1b[A\tx\r")
+    s.shows("no history and no words for a secret, and one line", List["Again:", "sent <a bx>", "Sure? [y/N]"], 0, 12)
     s.types("maybe\r")
     s.shows("no answer to it", List["Sure? [y/N] maybe", "Sure? [y/N]"], 0, 12)
     s.types("\r")
@@ -288,11 +296,19 @@ fn main() -> Result[(), ioerror.Error] uses io, fs, net, clock, threads {
     print(child.wait(t.pid)?.code)
     t.close()?
     print(strings.replace(utf8.lossy(fs.read(fs.join(dir, "history".bytes()))?), "\u{e9}", "e"))
+    // a long file that others could read
+    let old = fs.join(dir, "old".bytes())
+    let mut many = String.from("")
+    for i in 0..2500 { many.append("line {i}\n") }
+    fs.write_mode(old, many.bytes(), 0x1a4)?
+    print(prompt.history_file(old)?.lines()[0])
+    print(strings.lines(utf8.lossy(fs.read(old)?)).len())
+    print(sys.OS == "windows" || fs.stat(old)?.mode % 64 == 0)
     fs.remove_all(dir)?
 
     // no terminal: plain lines
     let mut p = child.start_with(List[args[0], "pipe".bytes(), "-".bytes()], child.options().with_stdin(child.Pipe).with_stdout(child.Pipe))?
-    fd.write_all(p.stdin, "Ann\r\nyes\n2\nblue\nperhaps\n".bytes())?
+    fd.write_all(p.stdin, "kept\nAnn\r\nyes\n2\nblue\nperhaps\n".bytes())?
     fd.close(p.stdin)?
     while true {
         let b = fd.read(p.stdout, 65536)?
@@ -305,6 +321,8 @@ fn main() -> Result[(), ioerror.Error] uses io, fs, net, clock, threads {
 
 fn piped() -> Result[(), ioerror.Error] uses io, fs, clock {
     let c = prompt.open()
+    // a history that can't be written loses no line
+    print(said(c.ask(prompt.line("").with_history(prompt.history_file("no such directory/h".bytes())?))?))
     let colours = List[String.from("red"), String.from("blue")]
     print(c.text("Name: ")?)
     print(c.confirm("Sure?", None)?)

@@ -10,6 +10,8 @@ q true
 escape true
 escape up true
 alt-[ true
+ctrl-alt-up a true
+true
 ctrl-space
 true
 3

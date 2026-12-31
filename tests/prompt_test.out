@@ -15,12 +15,15 @@ ok   the arrow: the line before
 ok   and back
 ok   search
 ok   search again, and take it
+ok   what was typed before the search
+ok   and what it found again
 ok   Ctrl-C
 ok   Ctrl-D, and another prompt
 ok   printed above
 ok   cancelled; then a prompt whose time is up
 ok   a name
 ok   a password
+ok   no history and no words for a secret, and one line
 ok   no answer to it
 ok   Enter alone
 ok   typed ahead does not count
@@ -34,6 +37,10 @@ ok   the end
 [g]\nx\nyab_hello 日! and more text
 commit push
 
+line 1500
+1000
+true
+sent <kept>
 Ann
 true
 1
