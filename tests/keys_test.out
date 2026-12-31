@@ -1,0 +1,62 @@
+a B é 日 😀 space true
+enter ctrl-j tab backspace backspace ctrl-a ctrl-z ctrl-\ ctrl-_ true
+up down right left home end home end insert delete pageup pagedown true
+ctrl-right shift-up alt-left ctrl-delete ctrl-alt-shift-end true
+f1 f5 f6 f12 f3 ctrl-f4 true
+shift-tab alt-enter alt-b alt-backspace alt-é true
+shift-enter ctrl-c shift-enter alt-a true
+paste<one|two[31m three> x true
+q true
+escape true
+escape up true
+alt-[ true
+ctrl-space
+true
+3
+1
+1
+4
+2
+2
+2
+2
+2
+0
+one two-three^
+one two-^three
+one ^two-three
+one^ two-three
+one^
+^one
+ two-three^one
+ two-three🇩🇪é^one
+ two-three🇩🇪^one
+ two-three^one
+ two-three🇩🇪^one
+ two-three🇩🇪é^one
+ two-three^one
+^one
+one^ two-three
+one^ two-three
+^ two-three
+|^ two-three
+|longer^ two-three
+|longer|^ two-three
+|longer|x^ two-three
+|l^onger|x two-three
+|longer^|x two-three
+^|longer|x two-three
+|^longer|x two-three
+|longer|^x two-three
+(nothing)
+|longer|^x two-three
+|longer^|x two-three
+|longe^r|x two-three
+|long^er|x two-three
+|long^r|x two-three
+|longr^|x two-three
+|longr^x two-three
+|^x two-three
+|^x two-three
+^x two-three
+^x two-three

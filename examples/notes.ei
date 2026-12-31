@@ -1,0 +1,27 @@
+// A small program with a prompt of its own: `eider run examples/notes.ei`, then `add`, `list`, `clear`, Tab, Ctrl-R, Ctrl-D.
+import command.prompt
+import std.ioerror
+import std.strings
+
+fn words(text: String, at: usize) -> prompt.Choices {
+    prompt.Choices(0, List[String.from("add "), String.from("list"), String.from("clear")])
+}
+
+fn main() -> Result[(), ioerror.Error] uses io, fs, clock {
+    let c = prompt.open()
+    let l = prompt.line("notes> ").with_history(prompt.history()).with_completion(words)
+    let mut notes: List[String] = List.new()
+    while let prompt.Sent(text) = c.ask(l)? {
+        let (verb, rest) = strings.split_once(text, " ").unwrap_or((text, String.from("")))
+        if verb == String.from("add") {
+            notes.push(rest)
+        } else if verb == String.from("list") {
+            for n in notes { print(n) }
+        } else if verb == String.from("clear") {
+            if c.fresh().confirm("Forget {notes.len()} notes?", Some(false))? { notes = List.new() }
+        } else if !verb.is_empty() {
+            print("add, list or clear")
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,326 @@
+// prompts on a terminal: the program starts itself on one, types, and compares what is on the screen
+import command.edit
+import command.keys
+import command.prompt
+import command.width
+import std.bytes
+import std.child
+import std.env
+import std.fd
+import std.fs
+import std.io
+import std.ioerror
+import std.strings
+import std.task
+import std.term
+import std.time
+import std.unicode
+import std.utf8
+
+// ---- the program that asks
+
+fn words(text: String, at: usize) -> prompt.Choices {
+    let mut from = at
+    while from > 0 && text.byte(from - 1) != 32 { from -= 1 }
+    prompt.Choices(from, List[String.from("commit"), String.from("comment"), String.from("push"), String.from("pull\x1b[2J")])
+}
+
+fn binding(k: keys.Key) -> Option[edit.Action] { if k.name() == String.from("ctrl-g") { Some(edit.Insert(String.from("[g]"))) } else { None } }
+
+fn said(a: prompt.Answer) -> String {
+    match a {
+        prompt.Sent(s) => {
+            let one = strings.replace(s, "\n", "|")
+            "sent <{one}>"
+        }
+        prompt.Interrupted(s) => "interrupted <{s}>"
+        prompt.Stopped(s) => "stopped <{s}>"
+        prompt.Ended => String.from("ended")
+    }
+}
+
+fn asker(dir: List[u8]) -> Result[(), ioerror.Error] uses io, fs, clock, threads {
+    let c = prompt.open()
+    let h = prompt.history_file(fs.join(dir, "history".bytes()))?
+    let l = prompt.line("\x1b[1m> \x1b[0m").with_history(h).with_completion(words).with_keys(binding)
+    while true {
+        let a = c.ask(l)?
+        print(said(a))
+        if let prompt.Ended = a { break }
+    }
+    // from another task, and ended from outside
+    let stop = task.root()
+    let other = spawn(|| -> i32 {
+            time.sleep_ms(300)
+            c.print("news")
+            time.sleep_ms(300)
+            stop.cancel()
+            0
+        })
+    print(said(c.until(stop).ask(prompt.line("? ").with_text("abc"))?))
+    other.join()
+    match c.until(task.root_until(time.after_ms(50))).text("Name: ") {
+        Ok(s) => print("ok {s}")
+        Err(e) => print("{e.kind}")
+    }
+    let name = c.text("Name: ")?
+    print("name <{name}>")
+    let word = c.password("Password: ")?
+    print("password <{word}>")
+    let sure = c.confirm("Sure?", Some(false))?
+    print("sure {sure}")
+    print("ahead")
+    time.sleep_ms(400)
+    let really = c.fresh().confirm("Really?", None)?
+    print("sure {really}")
+    let i = c.choose("Which?", List[String.from("red"), String.from("green"), String.from("gr\x07ay"), String.from("blue")])?
+    print("chose {i}")
+    for x in 0..3 {
+        match c.key(time.never())? {
+            Some(k) => print("key {k.name()}")
+            None => {}
+        }
+    }
+    print("none {c.key(time.after_ms(20))?.is_none()}")
+    match c.text("Last: ") {
+        Ok(s) => print("ok {s}")
+        Err(e) => print("{e.kind}")
+    }
+    print("done")
+    Ok(())
+}
+
+// ---- a terminal
+
+// the cursor is in the row after the last one
+const NEXT: usize = 99
+
+type Seen = { t: term.Started, raw: List[u8], rows: usize, cols: usize }
+
+// what a screen of that size shows after these bytes, and the cursor
+fn screen(b: List[u8], rows: usize, cols: usize) -> (List[String], usize, usize) {
+    let mut cells: List[List[String]] = List.new()
+    for r in 0..rows { cells.push(List.filled(String.from(" "), cols)) }
+    let mut r: usize = 0
+    let mut c: usize = 0
+    let s = utf8.lossy(b)
+    let mut i: usize = 0
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == 27 {
+            if i + 1 >= s.len() { break }
+            if s.byte(i + 1) == "]".byte(0) {
+                while i < s.len() && s.byte(i) != 7 { i += 1 }
+                i += 1
+                continue
+            }
+            let mut j = i + 2
+            while j < s.len() && s.byte(j) < 64 { j += 1 }
+            if j >= s.len() { break }
+            let nums = bytes.split(s.slice(i + 2, j).bytes(), 59)
+            let n = bytes.parse_u64(nums[0]).unwrap_or(0) as usize
+            let m = if nums.len() > 1 { bytes.parse_u64(nums[1]).unwrap_or(0) as usize } else { 0 }
+            let one: usize = if n == 0 { 1 } else { n }
+            let k = s.byte(j)
+            if k == "A".byte(0) { r = if r > one { r - one } else { 0 } }
+            if k == "B".byte(0) { r = if r + one < rows { r + one } else { rows - 1 } }
+            if k == "C".byte(0) { c = if c + one < cols { c + one } else { cols - 1 } }
+            if k == "D".byte(0) { c = if c > one { c - one } else { 0 } }
+            if k == "H".byte(0) {
+                r = one - 1
+                c = if m == 0 { 0 } else { m - 1 }
+            }
+            if k == "X".byte(0) { for q in c..c + one { if q < cols { cells[r][q] = String.from(" ") } } }
+            if k == "K".byte(0) { for q in c..cols { cells[r][q] = String.from(" ") } }
+            if k == "J".byte(0) {
+                let from: usize = if n == 2 { 0 } else { r }
+                for y in from..rows { for q in 0..cols { if n == 2 || y > r || q >= c { cells[y][q] = String.from(" ") } } }
+            }
+            i = j + 1
+            continue
+        }
+        if x == 13 {
+            c = 0
+            i += 1
+            continue
+        }
+        if x == 10 {
+            if r + 1 < rows { r += 1 } else {
+                cells.remove(0)
+                cells.push(List.filled(String.from(" "), cols))
+            }
+            i += 1
+            continue
+        }
+        if x == 8 && c > 0 { c -= 1 }
+        if x < 32 {
+            i += 1
+            continue
+        }
+        let j = unicode.next_grapheme_boundary(s, i)
+        let g = s.slice(i, j)
+        let w = width.cell(g)
+        if c + w > cols {
+            c = 0
+            if r + 1 < rows { r += 1 } else {
+                cells.remove(0)
+                cells.push(List.filled(String.from(" "), cols))
+            }
+        }
+        cells[r][c] = g
+        if w == 2 { cells[r][c + 1] = String.from("") }
+        c += w
+        i = j
+    }
+    let mut out: List[String] = List.new()
+    for row in cells { out.push(strings.trim_end(strings.join(row, ""))) }
+    while out.len() > 0 && out[out.len() - 1].is_empty() { out.pop() }
+    (out, r, c)
+}
+
+impl Seen {
+    fn types(self, s: str) uses io { self.t.write(s.bytes()).unwrap() }
+    // waits (at most 8 seconds, and then ends) until the last rows of the screen are `want`, and the cursor is in the last but `up` row, column `col`
+    fn shows(inout self, what: str, want: List[str], up: usize, col: usize) uses io, clock {
+        let dl = time.after_ms(8000)
+        while true {
+            let (rows, r, c) = screen(self.raw, self.rows, self.cols)
+            let n = want.len()
+            let mut good = rows.len() >= n && ((up == NEXT && rows.len() == r) || rows.len() == r + up + 1) && c == col
+            if good { for i in 0..n { if rows[rows.len() - n + i] != String.from(want[i]) { good = false } } }
+            if good {
+                print("ok   {what}")
+                return
+            }
+            let b = fd.read_by(self.t.fd, 65536, dl).unwrap_or(None)
+            match b {
+                Some(x) => {
+                    if x.len() == 0 {
+                        print("FAIL {what}: the program ended: {rows}")
+                        env.exit(1)
+                    }
+                    bytes.append(inout self.raw, x)
+                }
+                None => {
+                    print("FAIL {what}: {rows}, cursor {r} {c}")
+                    env.exit(1)
+                }
+            }
+        }
+    }
+    fn resize(inout self, rows: usize, cols: usize) uses io {
+        self.t.resize(term.Size(rows as i32, cols as i32)).unwrap()
+        self.rows = rows
+        self.cols = cols
+    }
+}
+
+fn main() -> Result[(), ioerror.Error] uses io, fs, net, clock, threads {
+    let args = env.args()
+    if args.len() > 2 { return if args[1] == "ask".bytes() { asker(args[2]) } else { piped() } }
+    let dir = fs.temp_dir("prompt".bytes())?
+    let t = term.start(List[args[0], "ask".bytes(), dir], child.options(), term.Size(12, 20))?
+    let mut s = Seen(t, List.new(), 12, 20)
+    s.shows("a prompt", List[">"], 0, 2)
+    s.types("h\u{e9}llo w\u{65e5}!")
+    s.shows("letters, also wide ones", List["> h\u{e9}llo w\u{65e5}!"], 0, 12)
+    s.types("\x1b[D\x1b[D\x7f\x1b[1;5D_")
+    s.shows("left, delete, a word to the left", List["> _h\u{e9}llo \u{65e5}!"], 0, 3)
+    s.types("\x1b[Hab\x1b[F and more text")
+    s.shows("a line longer than the window", List["> ab_h\u{e9}llo \u{65e5}! and m", "ore text"], 0, 8)
+    s.types("\x01\x1b\r\x1b[200~x\r\ny\x1b[201~")
+    s.shows("a new line, pasted lines", List[">", "  x", "  yab_h\u{e9}llo \u{65e5}! and", "more text"], 1, 3)
+    s.types("\x1b[A\x1b[A\x07")
+    s.shows("up in the text, and a key of the program", List["> [g]", "  x", "  yab_h\u{e9}llo \u{65e5}! and", "more text"], 3, 5)
+    s.resize(12, 30)
+    s.types("\x1b[B")
+    s.shows("another size", List["> [g]", "  x", "  yab_h\u{e9}llo \u{65e5}! and more text"], 1, 3)
+    s.types("\r")
+    s.shows("enter", List["sent <[g]|x|yab_h\u{e9}llo \u{65e5}! and", "more text>", ">"], 0, 2)
+    s.types("\x15\x0b\x1f")
+    s.types("com\t")
+    s.shows("Tab: what they share", List["> comm", "commit   comment"], 1, 6)
+    s.types("i\t")
+    s.shows("Tab: one", List["> commit"], 0, 8)
+    s.types(" pu\t")
+    s.shows("Tab: nothing in it moves the screen", List["> commit pu", "push      pull [2J"], 1, 11)
+    s.types("s\t\r")
+    s.shows("sent", List["sent <commit push>", ">"], 0, 2)
+    s.types(" secret\r")
+    s.shows("a line with a space first", List["sent < secret>", ">"], 0, 2)
+    s.types("dra\x1b[A")
+    s.shows("the arrow: the line before", List["> commit push"], 0, 13)
+    s.types("\x1b[B")
+    s.shows("and back", List["> dra"], 0, 5)
+    s.types("\x15\x12ab")
+    s.shows("search", List["search ab: [g]", "  x", "  yab_h\u{e9}llo \u{65e5}! and more text"], 2, 9)
+    s.types("\x7f\x7fpush\x1b[D")
+    s.shows("search again, and take it", List["> commit push"], 0, 12)
+    s.types("\x03")
+    s.shows("Ctrl-C", List["> commit push", "interrupted <commit push>", ">"], 0, 2)
+    s.types("\x04")
+    s.shows("Ctrl-D, and another prompt", List[">", "ended", "? abc"], 0, 5)
+    s.shows("printed above", List["news", "? abc"], 0, 5)
+    s.shows("cancelled; then a prompt whose time is up", List["news", "? abc", "stopped <abc>", "Name:", "TimedOut", "Name:"], 0, 6)
+    s.types("\x1b[200~Ann\nLee\x1b[201~\r")
+    s.shows("a name", List["Name: Ann Lee", "name <Ann Lee>", "Password:"], 0, 10)
+    s.types("s3cret\r")
+    s.shows("a password", List["Password:", "password <s3cret>", "Sure? [y/N]"], 0, 12)
+    s.types("maybe\r")
+    s.shows("no answer to it", List["Sure? [y/N] maybe", "Sure? [y/N]"], 0, 12)
+    s.types("\r")
+    s.shows("Enter alone", List["Sure? [y/N]", "sure false", "ahead"], NEXT, 0)
+    s.types("y\r")
+    s.shows("typed ahead does not count", List["Really? [y/n]"], 0, 14)
+    s.types("YES\r")
+    s.shows("yes", List["Really? [y/n] YES", "sure true", "Which?", "> red", "  green", "  gr ay", "  blue"], 4, 7)
+    s.types("gr\x1b[B")
+    s.shows("a choice, by a part of it", List["Which? gr", "  green", "> gr ay"], 2, 9)
+    s.types("\r")
+    s.shows("chosen", List["Which? gr ay", "chose 2"], NEXT, 0)
+    s.types("\x1b")
+    s.shows("Esc alone", List["key escape"], NEXT, 0)
+    s.types("\x1b[A\x0c")
+    s.shows("an arrow, Ctrl-L, and no key", List["key up", "key ctrl-l", "none true", "Last:"], 0, 6)
+    s.types("\x04")
+    s.shows("the end", List["Last:", "UnexpectedEof", "done"], NEXT, 0)
+    while t.read(65536)?.len() > 0 {}
+    print(child.wait(t.pid)?.code)
+    t.close()?
+    print(strings.replace(utf8.lossy(fs.read(fs.join(dir, "history".bytes()))?), "\u{e9}", "e"))
+    fs.remove_all(dir)?
+
+    // no terminal: plain lines
+    let mut p = child.start_with(List[args[0], "pipe".bytes(), "-".bytes()], child.options().with_stdin(child.Pipe).with_stdout(child.Pipe))?
+    fd.write_all(p.stdin, "Ann\r\nyes\n2\nblue\nperhaps\n".bytes())?
+    fd.close(p.stdin)?
+    while true {
+        let b = fd.read(p.stdout, 65536)?
+        if b.len() == 0 { break }
+        io.out(b)
+    }
+    print(child.wait(p.pid)?.code)
+    Ok(())
+}
+
+fn piped() -> Result[(), ioerror.Error] uses io, fs, clock {
+    let c = prompt.open()
+    let colours = List[String.from("red"), String.from("blue")]
+    print(c.text("Name: ")?)
+    print(c.confirm("Sure?", None)?)
+    print(c.choose("Which?", colours)?)
+    print(c.choose("Which?", colours)?)
+    match c.confirm("Sure?", Some(true)) {
+        Ok(b) => print(b)
+        Err(e) => print(e)
+    }
+    match c.key(time.never()) {
+        Ok(_) => print("a key?")
+        Err(e) => print(e)
+    }
+    match c.text("Name: ") {
+        Ok(b) => print(b)
+        Err(e) => print(e)
+    }
+    Ok(())
+}

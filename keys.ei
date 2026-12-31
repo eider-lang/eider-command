@@ -1,0 +1,250 @@
+//! Keys: what the bytes of a terminal mean.
+//!
+//!     let mut d = keys.decoder()
+//!     d.feed("\x1b[1;5C".bytes())
+//!     print(d.next(false).unwrap().name())      // ctrl-right
+
+import std.bytes
+import std.strings
+import std.utf8
+
+/// Which key it was. `Char` is a letter in any script, as it was typed; `Paste` is pasted text as one piece, its lines ended by `\n`.
+pub type Code =
+    | Char(String)
+    | Enter
+    | Tab
+    | Backspace
+    | Delete
+    | Insert
+    | Up
+    | Down
+    | Left
+    | Right
+    | Home
+    | End
+    | PageUp
+    | PageDown
+    | Escape
+    | F(i64)
+    | Paste(String)
+
+/// A key, and what was held with it. A capital letter is `Char("A")` without `shift`. Many terminals can't tell Shift, Ctrl or Alt with Enter,
+/// Tab and Backspace apart from the key alone.
+pub type Key = { code: Code, ctrl: bool, alt: bool, shift: bool }
+
+impl Key {
+    /// The key as text, for your own key bindings: `a`, `é`, `ctrl-a`, `alt-enter`, `shift-tab`, `ctrl-left`, `f5`, `space`, `paste`.
+    fn name(self) -> String {
+        let base = match self.code {
+            Char(c) => if c == String.from(" ") { String.from("space") } else { c }
+            Enter => String.from("enter")
+            Tab => String.from("tab")
+            Backspace => String.from("backspace")
+            Delete => String.from("delete")
+            Insert => String.from("insert")
+            Up => String.from("up")
+            Down => String.from("down")
+            Left => String.from("left")
+            Right => String.from("right")
+            Home => String.from("home")
+            End => String.from("end")
+            PageUp => String.from("pageup")
+            PageDown => String.from("pagedown")
+            Escape => String.from("escape")
+            F(n) => "f{n}"
+            Paste(_) => String.from("paste")
+        }
+        let mut out = String.from("")
+        if self.ctrl { out.push_str("ctrl-") }
+        if self.alt { out.push_str("alt-") }
+        if self.shift { out.push_str("shift-") }
+        "{out}{base}"
+    }
+    /// The letter, when it is one and neither Ctrl nor Alt was held.
+    fn letter(self) -> Option[String] {
+        match self.code {
+            Char(c) => if self.ctrl || self.alt { None } else { Some(c) }
+            _ => None
+        }
+    }
+}
+
+fn plain(c: Code) -> Key { Key(c, false, false, false) }
+
+/// Turns bytes into keys. A key can come in pieces, so bytes that are not a whole key yet stay until the rest is there.
+pub type Decoder = { buf: List[u8], pasting: bool }
+
+pub fn decoder() -> Decoder { Decoder(List.new(), false) }
+
+const PASTE_END: str = "\x1b[201~"
+
+// What the first bytes are.
+type Step = | More | Skip(usize) | Got(Key, usize)
+
+impl Decoder {
+    /// Bytes that were read from the terminal.
+    fn feed(inout self, b: List[u8]) { bytes.append(inout self.buf, b) }
+
+    /// Whether there are bytes that are not a whole key yet: Esc alone, for example, which can be the key or the start of an arrow. Wait a moment
+    /// (50 ms) for more, and call `next(true)` when none comes.
+    fn waiting(self) -> bool { self.buf.len() > 0 && !self.pasting }
+
+    /// The next key; None when there is no whole one. `done`: nothing more comes, so an Esc that stands alone is the key.
+    fn next(inout self, done: bool) -> Option[Key] {
+        while self.buf.len() > 0 {
+            if self.pasting {
+                let end = bytes.find(self.buf, PASTE_END.bytes(), 0)?
+                let text = pasted(self.buf.slice(0, end))
+                self.drop(end + PASTE_END.len())
+                self.pasting = false
+                return Some(plain(Paste(text)))
+            }
+            match step(self.buf, done) {
+                More => return None
+                Skip(n) => {
+                    if bytes.starts_with(self.buf, "\x1b[200~".bytes()) { self.pasting = true }
+                    self.drop(n)
+                }
+                Got(k, n) => {
+                    self.drop(n)
+                    return Some(k)
+                }
+            }
+        }
+        None
+    }
+
+    fn drop(inout self, n: usize) { self.buf = self.buf.slice(n, self.buf.len()) }
+}
+
+// Pasted text without control characters, except a new line and Tab.
+fn pasted(b: List[u8]) -> String {
+    let t = strings.replace(strings.replace(utf8.lossy(b), "\r\n", "\n"), "\r", "\n")
+    let mut out: List[u8] = List.new()
+    for x in t.bytes() { if (x >= 32 && x != 127) || x == 10 || x == 9 { out.push(x) } }
+    utf8.lossy(out)
+}
+
+fn held(c: Code, m: i64) -> Key { Key(c, (m & 4) != 0, (m & 2) != 0, (m & 1) != 0) }
+
+fn step(b: List[u8], done: bool) -> Step {
+    let c = b[0]
+    if c != 27 { return character(b, 0, done) }
+    if b.len() == 1 { return if done { Got(plain(Escape), 1) } else { More } }
+    if b[1] == 27 { return Got(plain(Escape), 1) }
+    if b[1] == "[".byte(0) || b[1] == "O".byte(0) {
+        match sequence(b) {
+            More => if done { Got(Key(Char(if b[1] == "O".byte(0) { String.from("O") } else { String.from("[") }), false, true, false), 2) } else { More }
+            s => s
+        }
+    } else {
+        // Alt with a key is Esc and the key
+        match character(b, 1, done) {
+            Got(k, n) => Got(Key(k.code, k.ctrl, true, k.shift), n)
+            s => s
+        }
+    }
+}
+
+// Esc [ numbers letter, and Esc O letter
+fn sequence(b: List[u8]) -> Step {
+    let mut i: usize = 2
+    // (the Linux console: Esc [ [ A is F1)
+    if b.len() > 2 && b[1] == "[".byte(0) && b[2] == "[".byte(0) {
+        if b.len() < 4 { return More }
+        return if b[3] >= 65 && b[3] <= 69 { Got(plain(F(b[3] as i64 - 64)), 4) } else { Skip(4) }
+    }
+    while i < b.len() && b[i] >= 32 && b[i] < 64 { i += 1 }
+    if i >= b.len() { return More }
+    let end = i + 1
+    // something that is no sequence at all
+    if b[i] < 64 || b[i] > 126 { return Skip(i) }
+    let mut nums: List[i64] = List.new()
+    for part in bytes.split(b.slice(2, i), 59) {
+        // (after a colon there are details)
+        nums.push(bytes.parse_u64(bytes.split(part, 58)[0]).unwrap_or(1) as i64)
+    }
+    let first = if nums.len() > 0 { nums[0] } else { 1 }
+    let mods = if nums.len() > 1 && nums[1] > 0 { nums[1] - 1 } else { 0 }
+    // (where the cursor is, which a program can ask for, looks like F3)
+    if b[i] == 82 && mods > 15 { return Skip(end) }
+    let known = match b[i] {
+        65 => Some(Up)
+        66 => Some(Down)
+        67 => Some(Right)
+        68 => Some(Left)
+        70 => Some(End)
+        72 => Some(Home)
+        80 => Some(F(1))
+        81 => Some(F(2))
+        82 => Some(F(3))
+        83 => Some(F(4))
+        // Shift-Tab, keypad Enter
+        90 => { return Got(Key(Tab, false, false, true), end) }
+        77 => if b[1] == "O".byte(0) { Some(Enter) } else { None }
+        // a letter with what was held: from terminals that are set up to tell
+        117 => { return typed(first, mods, end) }
+        126 => match first {
+            1 => Some(Home)
+            2 => Some(Insert)
+            3 => Some(Delete)
+            4 => Some(End)
+            5 => Some(PageUp)
+            6 => Some(PageDown)
+            7 => Some(Home)
+            8 => Some(End)
+            27 => { return if nums.len() == 3 { typed(nums[2], mods, end) } else { Skip(end) } }
+            n => if n >= 11 && n <= 15 { Some(F(n - 10)) } else if n >= 17 && n <= 21 { Some(F(n - 11)) } else if n == 23 || n == 24 { Some(F(n - 12)) } else { None }
+        }
+        _ => None
+    }
+    match known {
+        Some(c) => Got(held(c, mods), end)
+        None => Skip(end)
+    }
+}
+
+fn typed(code: i64, mods: i64, end: usize) -> Step {
+    let c = match code {
+        13 => Enter
+        9 => Tab
+        27 => Escape
+        127 => Backspace
+        8 => Backspace
+        n => if n < 32 || n > 0x10ffff { return Skip(end) } else { Char(letter(n)) }
+    }
+    // (Shift is in the letter already)
+    let is_char = match c {
+        Char(_) => true
+        _ => false
+    }
+    Got(held(c, if is_char { mods & 6 } else { mods }), end)
+}
+
+fn letter(n: i64) -> String {
+    let mut out: List[u8] = List.new()
+    utf8.push(inout out, n as u32)
+    utf8.lossy(out)
+}
+
+// One character at `at`, or a control byte.
+fn character(b: List[u8], at: usize, done: bool) -> Step {
+    let c = b[at]
+    if c == 13 { return Got(plain(Enter), at + 1) }
+    if c == 9 { return Got(plain(Tab), at + 1) }
+    if c == 8 || c == 127 { return Got(plain(Backspace), at + 1) }
+    if c == 0 { return Got(Key(Char(String.from(" ")), true, false, false), at + 1) }
+    if c < 27 { return Got(Key(Char(letter(c as i64 + 96)), true, false, false), at + 1) }
+    if c < 32 { return Got(Key(Char(letter(c as i64 + 64)), true, false, false), at + 1) }
+    let n: usize = if c < 0x80 { 1 } else if c >= 0xc2 && c < 0xe0 { 2 } else if c >= 0xe0 && c < 0xf0 { 3 } else if c >= 0xf0 && c < 0xf5 { 4 } else { 0 }
+    let mut k: usize = 1
+    while k < n && at + k < b.len() && (b[at + k] & 0xc0) == 0x80 { k += 1 }
+    if n > 0 && k == n {
+        match String.from_bytes(b.slice(at, at + n)) {
+            Ok(s) => return Got(plain(Char(s)), at + n)
+            Err(_) => {}
+        }
+    }
+    if n > 0 && at + k == b.len() && !done { return More }
+    Got(plain(Char(String.from("\u{fffd}"))), at + k)
+}

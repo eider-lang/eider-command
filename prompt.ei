@@ -1,0 +1,681 @@
+//! Prompts: ask the person at the terminal for a line, a yes or no, a password, a choice or a key.
+//!
+//!     let c = prompt.open()
+//!     let name = c.text("Name: ")?
+//!     if c.confirm("Delete {name}?", Some(false))? { ... }
+//!
+//! A program with a prompt of its own, such as a shell, uses `line`, with a history, completion and key bindings:
+//!
+//!     let l = prompt.line("> ").with_history(prompt.history())
+//!     while let prompt.Sent(text) = c.ask(l)? { run(text) }
+//!
+//! While a prompt waits, other tasks print with `c.print`: it goes above the prompt. The terminal is as before after each prompt, and however
+//! the program ends. When input or output is no terminal (a pipe, CI), a prompt reads a plain line.
+
+import command.edit
+import command.keys
+import command.screen
+import command.width
+import std.env
+import std.fd
+import std.fs
+import std.io
+import std.ioerror
+import std.strings
+import std.sync
+import std.task
+import std.term
+import std.time
+import std.unicode
+import std.utf8
+
+// ---- history
+
+/// The lines that were sent before, oldest first. Copies share them.
+pub type History = { st: sync.Lock[Past], path: List[u8], max: usize }
+type Past = { lines: List[String] }
+
+/// A history that ends with the program.
+pub fn history() -> History { History(sync.lock(Past(List.new())), List.new(), 1000) }
+
+/// A history in the file `path`, which only its owner can read. A file that is not there yet is an empty history.
+pub fn history_file(path: List[u8]) -> Result[History, ioerror.Error] uses fs {
+    let h = History(sync.lock(Past(List.new())), path, 1000)
+    let b = match fs.read(path) {
+        Ok(b) => b
+        Err(e) => if e.kind == ioerror.NotFound { return Ok(h) } else { return Err(e) }
+    }
+    let mut lines: List[String] = List.new()
+    for l in strings.lines(utf8.lossy(b)) { lines.push(unescaped(l)) }
+    let n = lines.len()
+    if n > h.max {
+        lines = lines.slice(n - h.max, n)
+        // (not at every start)
+        if n > h.max * 2 {
+            let mut all = String.from("")
+            for l in lines { all.append("{escaped(l)}\n") }
+            fs.write_mode(path, all.bytes(), 0x180)?
+        }
+    }
+    h.st.modify(|inout p: Past| -> () { p.lines = lines })
+    Ok(h)
+}
+
+// A line of the file is one entry: `\n` is a new line in it, `\\` a backslash.
+fn escaped(s: String) -> String { strings.replace(strings.replace(s, "\\", "\\\\"), "\n", "\\n") }
+
+fn unescaped(s: String) -> String {
+    let mut out: List[u8] = List.new()
+    let b = s.bytes()
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] == 92 && i + 1 < b.len() {
+            i += 1
+            out.push(if b[i] == "n".byte(0) { 10 } else { b[i] })
+        } else {
+            out.push(b[i])
+        }
+        i += 1
+    }
+    utf8.lossy(out)
+}
+
+impl History {
+    /// Adds a line. Not when it is empty, begins with a space (the way to keep a secret out), or is the last one again.
+    fn add(self, line: String) -> Result[bool, ioerror.Error] uses fs {
+        if strings.trim(line).is_empty() || line.byte(0) == 32 { return Ok(false) }
+        let max = self.max
+        let new = self.st.modify(|inout p: Past| -> bool {
+                if p.lines.len() > 0 && p.lines[p.lines.len() - 1] == line { return false }
+                p.lines.push(line)
+                if p.lines.len() > max { p.lines.remove(0) }
+                true
+            })
+        if new && self.path.len() > 0 {
+            let entry = "{escaped(line)}\n"
+            fs.append_mode(self.path, entry.bytes(), 0x180)?
+        }
+        Ok(new)
+    }
+    fn lines(self) -> List[String] { self.st.modify(|inout p: Past| -> List[String] p.lines) }
+}
+
+// ---- a line
+
+/// What Tab offers: `words` for the text from byte `from` up to the cursor. Those that don't begin with what is there already are left out.
+pub type Choices = { from: usize, words: List[String] }
+
+/// A line to ask for, made by `line`.
+pub type Line = {
+    prompt: String,
+    more: String,
+    text: String,
+    history: Option[History],
+    complete: Option[fn(String, usize) -> Choices],
+    keys: Option[fn(keys.Key) -> Option[edit.Action]],
+    secret: bool,
+    single: bool,
+}
+
+/// A line that is asked for with `prompt`, which can have colours.
+pub fn line[A: strings.Text](prompt: A) -> Line { Line(prompt.text(), String.from("  "), String.from(""), None, None, None, false, false) }
+
+impl Line {
+    /// What the lines after the first begin with: Alt-Enter and Ctrl-J make a new one. Two spaces otherwise.
+    fn with_more[A: strings.Text](self, more: A) -> Line { Line(self.prompt, more.text(), self.text, self.history, self.complete, self.keys, self.secret, self.single) }
+    /// What is there already, to be changed.
+    fn with_text[A: strings.Text](self, text: A) -> Line { Line(self.prompt, self.more, text.text(), self.history, self.complete, self.keys, self.secret, self.single) }
+    /// The lines that the arrows and Ctrl-R find. A line that was sent is added.
+    fn with_history(self, h: History) -> Line { Line(self.prompt, self.more, self.text, Some(h), self.complete, self.keys, self.secret, self.single) }
+    /// What Tab does: `f` gets the text and the byte that the cursor is before.
+    fn with_completion(self, f: fn(String, usize) -> Choices) -> Line { Line(self.prompt, self.more, self.text, self.history, Some(f), self.keys, self.secret, self.single) }
+    /// Your own key bindings: `f` says what a key does, and None leaves it as it is in `usual_action`.
+    fn with_keys(self, f: fn(keys.Key) -> Option[edit.Action]) -> Line { Line(self.prompt, self.more, self.text, self.history, self.complete, Some(f), self.secret, self.single) }
+    /// Shows nothing of what is typed, and keeps it out of the history.
+    fn hidden(self) -> Line { Line(self.prompt, self.more, self.text, None, None, self.keys, true, true) }
+    /// Never more than one line: new lines in pasted text are spaces.
+    fn one(self) -> Line { Line(self.prompt, self.more, self.text, self.history, self.complete, self.keys, self.secret, true) }
+}
+
+/// How `ask` ended: the line was sent; Ctrl-C; the time was up or the token was cancelled; or Ctrl-D in an empty line, or no more input.
+/// Where there is text, it is what was typed so far.
+pub type Answer = | Sent(String) | Interrupted(String) | Stopped(String) | Ended
+
+/// What each key does in a line, when the program doesn't say otherwise.
+pub fn usual_action(k: keys.Key) -> edit.Action {
+    match k.code {
+        keys.Char(c) => if !k.ctrl && !k.alt { return edit.Insert(c) }
+        keys.Paste(s) => return edit.Insert(s)
+        _ => {}
+    }
+    let n = k.name()
+    let table: List[(str, edit.Action)] = List[
+        ("enter", edit.Send), ("alt-enter", edit.Newline), ("shift-enter", edit.Newline), ("ctrl-j", edit.Newline),
+        ("left", edit.Left), ("ctrl-b", edit.Left), ("right", edit.Right), ("ctrl-f", edit.Right),
+        ("ctrl-left", edit.WordLeft), ("alt-left", edit.WordLeft), ("alt-b", edit.WordLeft),
+        ("ctrl-right", edit.WordRight), ("alt-right", edit.WordRight), ("alt-f", edit.WordRight),
+        ("home", edit.LineStart), ("ctrl-a", edit.LineStart), ("end", edit.LineEnd), ("ctrl-e", edit.LineEnd),
+        ("up", edit.Up), ("down", edit.Down), ("ctrl-p", edit.Older), ("ctrl-n", edit.Newer), ("ctrl-r", edit.Search),
+        ("backspace", edit.DeleteLeft), ("shift-backspace", edit.DeleteLeft), ("delete", edit.DeleteRight),
+        ("ctrl-w", edit.DeleteWordLeft), ("alt-backspace", edit.DeleteWordLeft), ("ctrl-backspace", edit.DeleteWordLeft),
+        ("alt-d", edit.DeleteWordRight), ("ctrl-delete", edit.DeleteWordRight),
+        ("ctrl-u", edit.DeleteToStart), ("ctrl-k", edit.DeleteToEnd), ("ctrl-y", edit.Yank), ("ctrl-_", edit.Undo),
+        ("tab", edit.Complete), ("ctrl-c", edit.Interrupt), ("ctrl-d", edit.EndOfInput), ("ctrl-l", edit.ClearScreen), ("ctrl-z", edit.Suspend),
+    ]
+    for (name, a) in table { if n == String.from(name) { return a } }
+    edit.Nothing
+}
+
+// ---- the terminal
+
+type Shown = { paper: Option[screen.Paper], keys: keys.Decoder }
+
+/// The terminal that prompts are shown on. Copies are the same one. One prompt waits at a time.
+pub type Console = { out: i32, live: bool, st: sync.Lock[Shown], stop: task.Token, fresh: bool }
+
+/// The program's terminal: its input, and its output, or its error output when the output goes elsewhere.
+pub fn open() -> Console uses io {
+    let out: i32 = if term.is_terminal(1) { 1 } else if term.is_terminal(2) { 2 } else { -1 }
+    let dumb = env.get("TERM".bytes()).unwrap_or(List.new()) == "dumb".bytes()
+    Console(out, out > 0 && term.is_terminal(0) && !dumb, sync.lock(Shown(None, keys.decoder())), task.root(), false)
+}
+
+const BEGIN: str = "\x1b[?2004h"
+const UNDO: str = "\x1b[?2004l\x1b[?25h"
+
+// what a wait for a key came back with
+type Woke = | Pressed(keys.Key) | Sized | TimeUp | Gone
+
+type Look = { query: String, at: usize, found: Option[String] }
+
+impl Console {
+    /// The same terminal, with prompts that end when `stop` is cancelled or its time is up.
+    fn until(self, stop: task.Token) -> Console { Console(self.out, self.live, self.st, stop, self.fresh) }
+    /// The same terminal, with prompts that drop what was typed before they were shown: for a question that must not be answered by
+    /// something that was typed ahead.
+    fn fresh(self) -> Console { Console(self.out, self.live, self.st, self.stop, true) }
+    /// Whether there is someone to ask: input and output are a terminal.
+    fn is_live(self) -> bool { self.live }
+
+    /// Prints `text` and a new line, above the prompt when one waits. From any task.
+    fn print[A: strings.Text](self, text: A) uses io {
+        let t = text.text()
+        if !self.live {
+            print(t)
+            return
+        }
+        self.st.modify(|inout s: Shown| -> () {
+                match s.paper {
+                    Some(p) => self.put("{screen.erase(p, self.size().0)}{t}\n{screen.draw(p)}")
+                    None => self.put("{t}\n")
+                }
+            })
+    }
+
+    fn put(self, s: String) uses io { if self.out == 2 { io.err(s.bytes()) } else { io.out(s.bytes()) } }
+    fn size(self) -> (usize, usize) uses io {
+        match term.size(self.out) {
+            Ok(s) => {
+                let cols: usize = if s.cols > 0 { s.cols as usize } else { 80 }
+                let rows: usize = if s.rows > 0 { s.rows as usize } else { 24 }
+                (cols, rows)
+            }
+            Err(_) => (80, 24)
+        }
+    }
+    fn show(self, p: screen.Paper) uses io {
+        let (cols, rows) = self.size()
+        let now = p.within(rows)
+        self.st.modify(|inout s: Shown| -> () {
+                let gone = match s.paper {
+                    Some(old) => screen.erase(old, cols)
+                    None => String.from("")
+                }
+                self.put("\x1b[?25l{gone}{screen.draw(now)}\x1b[?25h")
+                s.paper = Some(now)
+            })
+    }
+    // shows all of `p`, and goes on below
+    fn finish(self, p: screen.Paper) uses io {
+        let cols = self.size().0
+        self.st.modify(|inout s: Shown| -> () {
+                let gone = match s.paper {
+                    Some(old) => screen.erase(old, cols)
+                    None => String.from("")
+                }
+                self.put("{gone}{screen.draw(p)}{screen.leave(p)}")
+                s.paper = None
+            })
+    }
+
+    fn raw(self) -> Result[term.Raw, ioerror.Error] uses io, clock {
+        let t = term.raw(0, UNDO.bytes())?
+        if self.fresh {
+            // (what is on its way arrives in a moment)
+            while true {
+                match t.next(time.after_ms(20))? {
+                    term.Input(_) => {}
+                    term.Resized(_) => {}
+                    _ => break
+                }
+            }
+            self.st.modify(|inout s: Shown| -> () { s.keys = keys.decoder() })
+        }
+        self.put(String.from(BEGIN))
+        Ok(t)
+    }
+
+    fn wake(self, t: term.Raw, dl: time.Deadline) -> Result[Woke, ioerror.Error] uses io, clock {
+        while true {
+            let (k, part) = self.st.modify(|inout s: Shown| -> (Option[keys.Key], bool) {
+                    let k = s.keys.next(false)
+                    (k, s.keys.waiting())
+                })
+            if let Some(k) = k { return Ok(Pressed(k)) }
+            match t.next_unless(self.stop, if part { time.after_ms(50) } else { dl })? {
+                term.Input(b) => self.st.modify(|inout s: Shown| -> () { s.keys.feed(b) })
+                term.Resized(_) => return Ok(Sized)
+                term.TimedOut => {
+                    if !part { return Ok(TimeUp) }
+                    match self.st.modify(|inout s: Shown| -> Option[keys.Key] s.keys.next(true)) {
+                        Some(k) => return Ok(Pressed(k))
+                        None => {}
+                    }
+                }
+                term.Ended => return Ok(Gone)
+            }
+        }
+        Ok(Gone)
+    }
+
+    /// The next key, without a line and without Enter; None when `dl` passed. Esc alone comes after 50 ms, because an arrow begins like it.
+    fn key(self, dl: time.Deadline) -> Result[Option[keys.Key], ioerror.Error] uses io, clock {
+        if !self.live { return Err(ioerror.new(ioerror.Unsupported, "a key can only be read from a terminal")) }
+        let t = self.raw()?
+        while true {
+            match self.wake(t, dl)? {
+                Pressed(k) => return Ok(Some(k))
+                Sized => {}
+                TimeUp => return Ok(None)
+                Gone => return Err(ended())
+            }
+        }
+        Ok(None)
+    }
+
+    /// Asks for a line, which can be edited. An error only when the terminal can't be used.
+    fn ask(self, l: Line) -> Result[Answer, ioerror.Error] uses io, fs, clock {
+        let a = if self.live { self.edit(l)? } else { self.pipe(l)? }
+        match a {
+            Sent(s) => match l.history {
+                Some(h) => { h.add(s)? }
+                None => {}
+            }
+            _ => {}
+        }
+        Ok(a)
+    }
+
+    // without a terminal: a line as it is
+    fn pipe(self, l: Line) -> Result[Answer, ioerror.Error] uses io, clock {
+        if l.secret && term.is_terminal(0) { return Err(ioerror.new(ioerror.Unsupported, "this terminal can't hide what is typed")) }
+        if self.out > 0 && term.is_terminal(0) { self.put(l.prompt) }
+        let mut b: List[u8] = List.new()
+        while true {
+            if self.stop.is_cancelled() { return Ok(Stopped(utf8.lossy(b))) }
+            match self.stop.wait_fd(0, fd.READY_READ, time.never()) {
+                Ok(_) => {}
+                Err(e) => if self.stop.is_cancelled() { return Ok(Stopped(utf8.lossy(b))) } else { return Err(e) }
+            }
+            // (one byte at a time: what follows the line is for whoever reads next)
+            let one = io.read(1)?
+            if one.len() == 0 {
+                if b.len() == 0 { return Ok(Ended) }
+                break
+            }
+            if one[0] == 10 { break }
+            b.push(one[0])
+        }
+        if b.len() > 0 && b[b.len() - 1] == 13 { b.pop() }
+        Ok(Sent(utf8.lossy(b)))
+    }
+
+    fn look(self, l: Line, b: edit.Buffer, below: List[String], search: Option[Look]) -> screen.Paper uses io {
+        let mut p = screen.paper(self.size().0)
+        match search {
+            Some(s) => {
+                p.styled("search {screen.plain(s.query)}")
+                p.here()
+                let at = (p.row, p.col)
+                p.styled(String.from(": "))
+                p.edited(s.found.unwrap_or(String.from("")), 0, l.more)
+                p.row = at.0
+                p.col = at.1
+            }
+            None => {
+                p.styled(l.prompt)
+                if l.secret { p.here() } else { p.edited(b.text, b.at, l.more) }
+            }
+        }
+        for r in below {
+            p.turn()
+            p.styled(r)
+        }
+        p
+    }
+
+    fn edit(self, l: Line) -> Result[Answer, ioerror.Error] uses io, clock {
+        let t = self.raw()?
+        let past = match l.history {
+            Some(h) => h.lines()
+            None => List.new()
+        }
+        let mut b = edit.buffer(l.text)
+        let mut at = past.len()
+        let mut draft = String.from("")
+        let mut below: List[String] = List.new()
+        let mut search: Option[Look] = None
+        let mut answer: Option[Answer] = None
+        while answer.is_none() {
+            self.show(self.look(l, b, below, search))
+            let k = match self.wake(t, time.never()) {
+                Ok(Pressed(k)) => k
+                Ok(Gone) => {
+                    answer = Some(Ended)
+                    break
+                }
+                Ok(_) => continue
+                Err(e) => if self.stop.is_cancelled() {
+                    answer = Some(Stopped(b.text))
+                    break
+                } else { return Err(e) }
+            }
+            below = List.new()
+            let own = match l.keys {
+                Some(f) => f(k)
+                None => None
+            }
+            let mut a = own.unwrap_or(usual_action(k))
+            if let Some(s) = search.copy() {
+                // letters look for more, Ctrl-R goes further back; another key takes what was found
+                let mut query = s.query.copy()
+                let mut from = s.at
+                let mut on = true
+                match a {
+                    edit.Insert(x) => {
+                        query = "{query}{x}"
+                    }
+                    edit.DeleteLeft => {
+                        let mut q = edit.buffer(query)
+                        q.act(edit.DeleteLeft)
+                        query = q.text
+                        from = past.len()
+                    }
+                    edit.Search => if from > 0 { from -= 1 }
+                    _ => {
+                        on = false
+                    }
+                }
+                if on {
+                    let hit = found(past, query, from)
+                    search = match hit {
+                        Some(i) => Some(Look(query, i, Some(past[i])))
+                        None => if query.is_empty() { Some(Look(query, past.len(), None)) } else { Some(Look(query, s.at, s.found)) }
+                    }
+                    continue
+                }
+                search = None
+                match a {
+                    edit.Interrupt => continue
+                    _ => {}
+                }
+                if let Some(x) = s.found {
+                    b.set(x)
+                    at = s.at
+                }
+                if k.name() == String.from("escape") || k.name() == String.from("ctrl-g") { continue }
+            }
+            if l.single {
+                match a {
+                    edit.Insert(x) => { a = edit.Insert(strings.replace(x, "\n", " ")) }
+                    edit.Newline => { a = edit.Nothing }
+                    _ => {}
+                }
+            }
+            // (the first and the last line: the arrows go to the history)
+            match a {
+                edit.Up => if !b.act(a) { a = edit.Older }
+                edit.Down => if !b.act(a) { a = edit.Newer }
+                _ => {}
+            }
+            match a {
+                edit.Send => { answer = Some(Sent(b.text)) }
+                edit.Interrupt => { answer = Some(Interrupted(b.text)) }
+                edit.EndOfInput => if b.text.is_empty() { answer = Some(Ended) } else { b.act(edit.DeleteRight) }
+                edit.Complete => if let Some(f) = l.complete { below = complete(f, inout b, self.size().0) }
+                edit.Older => if at > 0 {
+                    if at == past.len() { draft = b.text }
+                    at -= 1
+                    b.set(past[at])
+                }
+                edit.Newer => if at < past.len() {
+                    at += 1
+                    b.set(if at == past.len() { draft } else { past[at] })
+                }
+                edit.Search => if past.len() > 0 { search = Some(Look(String.from(""), past.len(), None)) }
+                edit.ClearScreen => self.st.modify(|inout s: Shown| -> () {
+                        self.put(String.from("\x1b[H\x1b[2J"))
+                        s.paper = None
+                    })
+                edit.Suspend => {
+                    self.finish(self.look(l, b, List.new(), None))
+                    // (an error where programs can't be stopped: then it is no key)
+                    t.suspend().unwrap_or(false)
+                    self.put(String.from(BEGIN))
+                }
+                edit.Up => {}
+                edit.Down => {}
+                _ => { b.act(a) }
+            }
+        }
+        b.at = b.text.len()
+        self.finish(self.look(l, b, List.new(), None))
+        Ok(answer.unwrap_or(Ended))
+    }
+
+    fn value(self, a: Answer) -> Result[String, ioerror.Error] uses clock {
+        match a {
+            Sent(s) => Ok(s)
+            Interrupted(_) => Err(ioerror.new(ioerror.Interrupted, "interrupted"))
+            Stopped(_) => Err(self.stop.stopped(self.stop.reason().unwrap_or(String.from("cancelled"))))
+            Ended => Err(ended())
+        }
+    }
+
+    // ---- questions. Ctrl-C is an error of the kind `Interrupted`, the end of the input `UnexpectedEof`.
+
+    /// Asks for one line of text.
+    fn text[A: strings.Text](self, question: A) -> Result[String, ioerror.Error] uses io, fs, clock { self.value(self.ask(line(question).one())?) }
+
+    /// Asks for a password: nothing of it is shown.
+    fn password[A: strings.Text](self, question: A) -> Result[String, ioerror.Error] uses io, fs, clock { self.value(self.ask(line(question).hidden())?) }
+
+    /// Asks a question that is answered with y or n and Enter. `usual` is the answer of Enter alone; with None there has to be one.
+    fn confirm[A: strings.Text](self, question: A, usual: Option[bool]) -> Result[bool, ioerror.Error] uses io, fs, clock {
+        let hint = match usual {
+            Some(true) => "[Y/n]"
+            Some(false) => "[y/N]"
+            None => "[y/n]"
+        }
+        while true {
+            let a = strings.to_lower(strings.trim(self.value(self.ask(line("{question.text()} {hint} ").one())?)?))
+            if a == String.from("y") || a == String.from("yes") { return Ok(true) }
+            if a == String.from("n") || a == String.from("no") { return Ok(false) }
+            if a.is_empty() { if let Some(u) = usual { return Ok(u) } }
+            if !self.live { return Err(ioerror.new(ioerror.InvalidInput, "the answer to a question must be yes or no")) }
+        }
+        Ok(false)
+    }
+
+    /// Lets the person choose one of `options`, with the arrows or by typing a part of it: its index. Without a terminal it reads a line: the
+    /// text of an option, or its number from 1.
+    fn choose[A: strings.Text](self, question: A, options: List[String]) -> Result[usize, ioerror.Error] uses io, fs, clock {
+        let q = question.text()
+        if options.is_empty() { return Err(ioerror.new(ioerror.InvalidInput, "there is nothing to choose from")) }
+        if !self.live {
+            let a = strings.trim(self.value(self.ask(line("{q} "))?)?)
+            for i in 0..options.len() { if options[i] == a { return Ok(i) } }
+            let n = strings.parse_usize(a).unwrap_or(0)
+            return if n > 0 && n <= options.len() { Ok(n - 1) } else { Err(ioerror.new(ioerror.InvalidInput, "`{a}` is none of the choices")) }
+        }
+        let t = self.raw()?
+        let mut b = edit.buffer(String.from(""))
+        let mut mark: usize = 0
+        while true {
+            let want = strings.to_lower(b.text)
+            let mut hits: List[usize] = List.new()
+            for i in 0..options.len() { if strings.contains(strings.to_lower(options[i]), want) { hits.push(i) } }
+            if mark >= hits.len() { mark = if hits.is_empty() { 0 } else { hits.len() - 1 } }
+            let (cols, rows) = self.size()
+            let mut p = screen.paper(cols)
+            p.styled("{q} ")
+            p.edited(b.text, b.at, String.from(""))
+            let room: usize = if rows > 13 { 10 } else if rows > 4 { rows - 3 } else { 1 }
+            let top: usize = if mark < room { 0 } else { mark + 1 - room }
+            for i in top..hits.len() {
+                if i == top + room { break }
+                p.turn()
+                let sign = if i == mark { "> " } else { "  " }
+                p.styled("{sign}{fitted(screen.plain(options[hits[i]]), cols)}")
+            }
+            if hits.len() > room {
+                p.turn()
+                p.styled("  {mark + 1} of {hits.len()}")
+            }
+            self.show(p)
+            let k = match self.wake(t, time.never()) {
+                Ok(Pressed(k)) => k
+                Ok(Gone) => return Err(ended())
+                Ok(_) => continue
+                Err(e) => {
+                    self.finish(asked(q, String.from(""), cols))
+                    return Err(e)
+                }
+            }
+            match usual_action(k) {
+                edit.Send => if !hits.is_empty() {
+                    let i = hits[mark]
+                    self.finish(asked(q, screen.plain(options[i]), cols))
+                    return Ok(i)
+                }
+                edit.Interrupt => {
+                    self.finish(asked(q, String.from(""), cols))
+                    return self.value(Interrupted(b.text)).map(|_| 0)
+                }
+                edit.EndOfInput => {
+                    self.finish(asked(q, String.from(""), cols))
+                    return Err(ended())
+                }
+                edit.Up => if mark > 0 { mark -= 1 } else if !hits.is_empty() { mark = hits.len() - 1 }
+                edit.Down => { mark = if mark + 1 < hits.len() { mark + 1 } else { 0 } }
+                edit.Insert(x) => {
+                    b.act(edit.Insert(strings.replace(x, "\n", " ")))
+                    mark = 0
+                }
+                edit.Newline => {}
+                a => { b.act(a) }
+            }
+        }
+        Ok(0)
+    }
+}
+
+fn asked(q: String, a: String, cols: usize) -> screen.Paper {
+    let mut p = screen.paper(cols)
+    p.styled("{q} {a}")
+    p.here()
+    p
+}
+
+// `s` in one row, after two cells
+fn fitted(s: String, cols: usize) -> String {
+    let room = if cols > 5 { cols - 3 } else { 2 }
+    if width.cells(s) <= room { return s }
+    let mut out = String.from("")
+    let mut n: usize = 1
+    for g in unicode.grapheme_iter(s) {
+        n += width.cell(g)
+        if n > room { break }
+        out.append(g)
+    }
+    "{out}\u{2026}"
+}
+
+fn complete(f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols: usize) -> List[String] {
+    let c = f(b.text, b.at)
+    if c.from > b.at { return List.new() }
+    let typed = b.text.slice(c.from, b.at)
+    let mut words: List[String] = List.new()
+    for w in c.words { if strings.starts_with(w, typed) { words.push(w) } }
+    if words.is_empty() { return words }
+    let mut same = words[0].copy()
+    for w in words { same = common(same, w) }
+    if same.len() > typed.len() { b.replace(c.from, b.at, same) }
+    if words.len() == 1 { List.new() } else { table(words, cols) }
+}
+
+fn common(a: String, b: String) -> String {
+    let y = unicode.graphemes(b)
+    let mut n: usize = 0
+    let mut end: usize = 0
+    for g in unicode.grapheme_iter(a) {
+        if n >= y.len() || y[n] != g { break }
+        n += 1
+        end += g.len()
+    }
+    a.slice(0, end)
+}
+
+// words in columns, at most eight rows
+fn table(words: List[String], cols: usize) -> List[String] {
+    let mut wide: usize = 0
+    let mut shown: List[String] = List.new()
+    for w in words {
+        let s = fitted(screen.plain(w), cols)
+        let n = width.cells(s)
+        if n > wide { wide = n }
+        shown.push(s)
+    }
+    let across: usize = if cols / (wide + 2) == 0 { 1 } else { cols / (wide + 2) }
+    let mut out: List[String] = List.new()
+    let mut i: usize = 0
+    while i < shown.len() {
+        if out.len() == 8 {
+            out.push("and {shown.len() - i} more")
+            break
+        }
+        let mut row = String.from("")
+        let mut k: usize = 0
+        while k < across && i < shown.len() {
+            row.append(shown[i])
+            k += 1
+            i += 1
+            if k < across && i < shown.len() { row.append(strings.repeat(" ", wide + 2 - width.cells(shown[i - 1]))) }
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn ended() -> ioerror.Error { ioerror.new(ioerror.UnexpectedEof, "there is no more input") }
+
+// the newest line at or before `from` that has `query` in it
+fn found(past: List[String], query: String, from: usize) -> Option[usize] {
+    if query.is_empty() { return None }
+    let mut i = if from < past.len() { from + 1 } else { past.len() }
+    while i > 0 {
+        i -= 1
+        if strings.contains(past[i], query) { return Some(i) }
+    }
+    None
+}

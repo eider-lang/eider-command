@@ -1,0 +1,85 @@
+// keys, edit and width: without a terminal
+import command.edit
+import command.keys
+import command.width
+import std.strings
+
+fn names(b: List[u8]) -> String {
+    let mut d = keys.decoder()
+    d.feed(b)
+    let mut out: List[String] = List.new()
+    while true {
+        match d.next(true) {
+            Some(k) => match k.code {
+                keys.Paste(s) => {
+                    let one = strings.replace(s, "\n", "|")
+                    out.push("paste<{one}>")
+                }
+                _ => out.push(k.name())
+            }
+            None => break
+        }
+    }
+    strings.join(out, " ")
+}
+
+// the same keys when every byte comes alone
+fn same_in_pieces(b: List[u8]) -> bool {
+    let mut d = keys.decoder()
+    let mut out: List[String] = List.new()
+    for x in b {
+        d.feed(List[x])
+        while let Some(k) = d.next(false) { out.push(k.name()) }
+    }
+    while let Some(k) = d.next(true) { out.push(k.name()) }
+    let mut e = keys.decoder()
+    e.feed(b)
+    for n in out {
+        match e.next(true) {
+            Some(k) => if k.name() != n { return false }
+            None => return false
+        }
+    }
+    e.next(true).is_none()
+}
+
+fn show(b: edit.Buffer) uses io {
+    let t = "{b.text.slice(0, b.at)}^{b.text.slice(b.at, b.text.len())}"
+    print(strings.replace(t, "\n", "|"))
+}
+
+fn main() uses io {
+    let lines: List[str] = List[
+        "aB\u{e9}\u{65e5}\u{1f600} ",
+        "\r\n\t\x7f\x08\x01\x1a\x1c\x1f",
+        "\x1b[A\x1b[B\x1bOC\x1bOD\x1b[H\x1b[F\x1b[1~\x1b[4~\x1b[2~\x1b[3~\x1b[5~\x1b[6~",
+        "\x1b[1;5C\x1b[1;2A\x1b[1;3D\x1b[3;5~\x1b[1;8F",
+        "\x1bOP\x1b[15~\x1b[17~\x1b[24~\x1b[[C\x1b[1;5S",
+        "\x1b[Z\x1b\r\x1bb\x1b\x7f\x1b\u{e9}",
+        "\x1b[13;2u\x1b[99;5u\x1b[27;2;13~\x1b[97;3u",
+        "\x1b[200~one\r\ntwo\x1b[31m\x07 three\x1b[201~x",
+        "\x1b[?1;2c\x1b[Iq\x1b[12;40R",
+        "\x1b",
+        "\x1b\x1b[A",
+        "\x1b[",
+    ]
+    for l in lines { print("{names(l.bytes())} {same_in_pieces(l.bytes())}") }
+    // Ctrl-Space, and bytes that are no text
+    print(names(List[0]))
+    print(names(List[0xff, 97, 0xc3, 97, 0xe2, 0x82]) == String.from("\u{fffd} a \u{fffd} a \u{fffd}"))
+
+    for s in ["abc", "\u{e9}", "e\u{301}", "\u{65e5}\u{672c}", "\u{1f600}", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "\u{1f1e9}\u{1f1ea}", "\u{2764}\u{fe0f}", "\u{ff21}", "\u{200b}"] { print("{width.cells(String.from(s))}") }
+
+    let mut b = edit.buffer(String.from("one two-three"))
+    show(b)
+    let steps: List[edit.Action] = List[
+        edit.WordLeft, edit.WordLeft, edit.Left, edit.DeleteToEnd, edit.LineStart, edit.Yank, edit.Insert(String.from("\u{1f1e9}\u{1f1ea}e\u{301}")), edit.DeleteLeft,
+        edit.DeleteLeft, edit.Undo, edit.Undo, edit.Undo, edit.Undo, edit.Undo, edit.Undo,
+        edit.DeleteWordLeft, edit.Newline, edit.Insert(String.from("longer")), edit.Newline, edit.Insert(String.from("x")), edit.Up, edit.LineEnd, edit.Up, edit.Down, edit.Down, edit.Down, edit.Left, edit.Left, edit.Left,
+        edit.DeleteRight, edit.WordRight, edit.DeleteToEnd, edit.DeleteToStart, edit.LineStart, edit.DeleteLeft, edit.DeleteLeft,
+    ]
+    for s in steps {
+        if !b.act(s) { print("(nothing)") }
+        show(b)
+    }
+}

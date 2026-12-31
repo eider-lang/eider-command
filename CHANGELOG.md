@@ -3,6 +3,13 @@
 eider-command's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
+## 0.12.1
+
+- New: `command.prompt`, for programs that ask (#6). `text`, `password`, `confirm` and `choose` are one call each. `ask(line("> "))` edits a line, also one of
+  several rows, with a history (in a file if you want), Ctrl-R, completion with Tab, and your own key bindings. `key` reads one key.
+  `print` writes above a prompt that waits, from any task. A prompt can end with a token or a deadline, and can drop what was typed ahead. The terminal is as
+  before however the program ends. Linux, macOS and Windows; without a terminal, prompts read plain lines. Needs Eider 0.12.6.
+
 ## 0.12.0
 
 - **Breaking:** `completion` and `subcommand_completion`, the old names of `completion_script`, are gone.

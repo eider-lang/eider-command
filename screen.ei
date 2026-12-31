@@ -1,0 +1,123 @@
+//! What a prompt shows: rows of cells, and the bytes that put them on the terminal in place of the rows before.
+
+import command.width
+import std.strings
+import std.unicode
+
+/// Rows as they fit a window of `cols` cells, and where the cursor is in them.
+pub type Paper = { rows: List[String], widths: List[usize], cols: usize, row: usize, col: usize }
+
+pub fn paper(cols: usize) -> Paper { Paper(List[String.from("")], List[0], if cols == 0 { 80 } else { cols }, 0, 0) }
+
+// `s` from byte `i`, when a colour begins there (Esc [ numbers m): where it ends.
+fn colour(s: String, i: usize) -> Option[usize] {
+    if s.byte(i) != 27 || i + 1 >= s.len() || s.byte(i + 1) != "[".byte(0) { return None }
+    let mut j = i + 2
+    while j < s.len() && s.byte(j) >= 48 && s.byte(j) <= 59 { j += 1 }
+    if j < s.len() && s.byte(j) == "m".byte(0) { Some(j + 1) } else { None }
+}
+
+/// Text from elsewhere, safe to show: without control characters, which could move the cursor, change the title or the clipboard.
+pub fn plain(s: String) -> String {
+    let mut out = String.from("")
+    for g in unicode.grapheme_iter(s) { out.append(if unicode.is_control(unicode.code_points(g)[0]) { String.from(" ") } else { g }) }
+    out
+}
+
+impl Paper {
+    fn turn(inout self) {
+        self.rows.push(String.from(""))
+        self.widths.push(0)
+    }
+    fn last(self) -> usize { self.rows.len() - 1 }
+    // room for `w` cells in the last row
+    fn room(inout self, w: usize) { if self.widths[self.last()] + w > self.cols { self.turn() } }
+    fn cell(inout self, g: String, w: usize) {
+        self.room(w)
+        let i = self.last()
+        self.rows[i].append(g)
+        self.widths[i] += w
+    }
+    /// The program's own text: colours stay, other control characters don't.
+    fn styled(inout self, s: String) {
+        let mut i: usize = 0
+        while i < s.len() {
+            match colour(s, i) {
+                Some(j) => {
+                    let k = self.last()
+                    self.rows[k].append(s.slice(i, j))
+                    i = j
+                }
+                None => {
+                    let j = unicode.next_grapheme_boundary(s, i)
+                    let g = s.slice(i, j)
+                    if g == String.from("\n") { self.turn() } else if !unicode.is_control(unicode.code_points(g)[0]) { self.cell(g, width.cell(g)) }
+                    i = j
+                }
+            }
+        }
+    }
+    /// The text that is edited, with the cursor before byte `at`; lines after the first begin with `more`.
+    fn edited(inout self, text: String, at: usize, more: String) {
+        let mut i: usize = 0
+        for g in unicode.grapheme_iter(text) {
+            let c = unicode.code_points(g)[0]
+            let shown = if c == 9 { String.from("    ") } else if c < 32 { "^{unicode.from_code_points(List[c + 64])}" } else if unicode.is_control(c) { String.from("?") } else { g }
+            let w: usize = if c == 9 { 4 } else if c < 32 { 2 } else if unicode.is_control(c) { 1 } else { width.cell(g) }
+            if c == 10 {
+                if i == at { self.here() }
+                self.turn()
+                self.styled(more)
+            } else {
+                self.room(w)
+                if i == at { self.here() }
+                self.cell(shown, w)
+            }
+            i += g.len()
+        }
+        if i == at { self.here() }
+    }
+    /// The cursor is where the last row ends.
+    fn here(inout self) {
+        self.room(1)
+        self.row = self.last()
+        self.col = self.widths[self.last()]
+    }
+    /// At most `n` rows, those around the cursor.
+    fn within(self, n: usize) -> Paper {
+        if self.rows.len() <= n || n == 0 { return self }
+        let from: usize = if self.row < n { 0 } else { self.row + 1 - n }
+        Paper(self.rows.slice(from, from + n), self.widths.slice(from, from + n), self.cols, self.row - from, self.col)
+    }
+
+    // how many rows above the cursor these take in a window of `cols` cells, which can be another one now
+    fn above(self, cols: usize) -> usize {
+        let mut n = self.col / cols
+        for i in 0..self.row {
+            let w = self.widths[i]
+            n += (w + cols - 1) / cols
+            if w == 0 { n += 1 }
+        }
+        n
+    }
+}
+
+fn up(n: usize) -> String { if n == 0 { String.from("") } else { "\x1b[{n}A" } }
+
+/// Takes `p` off the screen; the cursor is where it began.
+pub fn erase(p: Paper, cols: usize) -> String { "\r{up(p.above(cols))}\x1b[J" }
+
+/// Shows `p` where the cursor is.
+pub fn draw(p: Paper) -> String {
+    let end = p.rows.len() - 1
+    let side = if p.col == 0 { String.from("") } else { "\x1b[{p.col}C" }
+    let all = strings.join(p.rows, "\r\n")
+    "{all}{up(end - p.row)}\r{side}"
+}
+
+/// Leaves `p` on the screen and goes on below it.
+pub fn leave(p: Paper) -> String {
+    let down = p.rows.len() - 1 - p.row
+    let go = if down == 0 { String.from("") } else { "\x1b[{down}B" }
+    "{go}\r\n"
+}

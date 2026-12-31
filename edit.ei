@@ -1,0 +1,204 @@
+//! The text that is being edited, and the place in it: what each action does, without a terminal.
+
+import std.strings
+import std.unicode
+
+/// What a key does. `prompt.usual_action` says which key does what; `Line.with_keys` changes it.
+pub type Action =
+    | Insert(String)
+    | Left
+    | Right
+    | WordLeft
+    | WordRight
+    | LineStart
+    | LineEnd
+    | Up
+    | Down
+    | DeleteLeft
+    | DeleteRight
+    | DeleteWordLeft
+    | DeleteWordRight
+    | DeleteToStart
+    | DeleteToEnd
+    | Yank
+    | Undo
+    | Newline
+    | Send
+    | Complete
+    | Older
+    | Newer
+    | Search
+    | Interrupt
+    | EndOfInput
+    | ClearScreen
+    | Suspend
+    | Nothing
+
+type Was = { text: String, at: usize }
+
+/// `at` is the byte of `text` the cursor is before.
+pub type Buffer = { text: String, at: usize, past: List[Was], cut: String, typing: bool }
+
+/// A text with the cursor at its end.
+pub fn buffer(text: String) -> Buffer { Buffer(text, text.len(), List.new(), String.from(""), false) }
+
+const PAST: usize = 200
+
+fn is_word(g: String) -> bool { unicode.is_alphanumeric(unicode.code_points(g)[0]) || g == String.from("_") }
+
+/// Where the line that has byte `at` begins, and where it ends.
+pub fn line_start(text: String, at: usize) -> usize {
+    let mut i = at
+    while i > 0 && text.byte(i - 1) != 10 { i -= 1 }
+    i
+}
+pub fn line_end(text: String, at: usize) -> usize {
+    let mut i = at
+    while i < text.len() && text.byte(i) != 10 { i += 1 }
+    i
+}
+
+// Where the character before `at` begins (at > 0). Characters can't be read backwards: from the start of the line.
+fn before(text: String, at: usize) -> usize {
+    let mut i = line_start(text, at)
+    if i == at { return at - 1 }
+    let mut last = i
+    while i < at {
+        last = i
+        i = unicode.next_grapheme_boundary(text, i)
+    }
+    last
+}
+
+fn word_left(text: String, at: usize) -> usize {
+    let mut i = at
+    let mut seen = false
+    while i > 0 {
+        let a = before(text, i)
+        let w = is_word(text.slice(a, i))
+        if seen && !w { break }
+        if w { seen = true }
+        i = a
+    }
+    i
+}
+
+fn word_right(text: String, at: usize) -> usize {
+    let mut i = at
+    let mut seen = false
+    while i < text.len() {
+        let e = unicode.next_grapheme_boundary(text, i)
+        let w = is_word(text.slice(i, e))
+        if seen && !w { break }
+        if w { seen = true }
+        i = e
+    }
+    i
+}
+
+impl Buffer {
+    /// Another text, with the cursor at its end. `Undo` brings the earlier one back.
+    fn set(inout self, text: String) {
+        self.keep(false)
+        self.text = text
+        self.at = text.len()
+    }
+    /// The bytes from `a` to `b` are `s` now, and the cursor is after it.
+    fn replace(inout self, a: usize, b: usize, s: String) {
+        self.keep(false)
+        self.put(a, b, s)
+    }
+    fn put(inout self, a: usize, b: usize, s: String) {
+        let head = self.text.slice(0, a)
+        let tail = self.text.slice(b, self.text.len())
+        self.text = "{head}{s}{tail}"
+        self.at = a + s.len()
+    }
+    // remembers the text for Undo; letters that are typed in a row are one step
+    fn keep(inout self, typing: bool) {
+        if !(typing && self.typing) {
+            self.past.push(Was(self.text, self.at))
+            if self.past.len() > PAST { self.past.remove(0) }
+        }
+        self.typing = typing
+    }
+    fn delete(inout self, a: usize, b: usize, cut: bool) {
+        if a == b { return }
+        self.keep(false)
+        if cut { self.cut = self.text.slice(a, b) }
+        self.put(a, b, String.from(""))
+    }
+
+    // the same number of characters into the line above or below; false when there is none
+    fn vertical(inout self, down: bool) -> bool {
+        let start = line_start(self.text, self.at)
+        let into = unicode.grapheme_count(self.text.slice(start, self.at))
+        let mut to: usize = 0
+        if down {
+            let end = line_end(self.text, self.at)
+            if end == self.text.len() { return false }
+            to = end + 1
+        } else {
+            if start == 0 { return false }
+            to = line_start(self.text, start - 1)
+        }
+        let end = line_end(self.text, to)
+        let mut n: usize = 0
+        while n < into && to < end {
+            to = unicode.next_grapheme_boundary(self.text, to)
+            n += 1
+        }
+        self.at = to
+        true
+    }
+
+    /// Does what `a` says; false when it is nothing for a text (`Send`, `Up` in the first line, and the like).
+    fn act(inout self, a: Action) -> bool {
+        match a {
+            Insert(s) => {
+                self.keep(true)
+                let at = self.at
+                self.put(at, at, s)
+                return true
+            }
+            _ => {}
+        }
+        self.typing = false
+        let at = self.at
+        match a {
+            Newline => {
+                self.replace(at, at, String.from("\n"))
+            }
+            Left => if at > 0 { self.at = before(self.text, at) }
+            Right => { self.at = unicode.next_grapheme_boundary(self.text, at) }
+            WordLeft => { self.at = word_left(self.text, at) }
+            WordRight => { self.at = word_right(self.text, at) }
+            LineStart => { self.at = line_start(self.text, at) }
+            LineEnd => { self.at = line_end(self.text, at) }
+            Up => return self.vertical(false)
+            Down => return self.vertical(true)
+            DeleteLeft => if at > 0 { self.delete(before(self.text, at), at, false) }
+            DeleteRight => self.delete(at, unicode.next_grapheme_boundary(self.text, at), false)
+            DeleteWordLeft => self.delete(word_left(self.text, at), at, true)
+            DeleteWordRight => self.delete(at, word_right(self.text, at), true)
+            DeleteToStart => self.delete(line_start(self.text, at), at, true)
+            DeleteToEnd => {
+                let end = line_end(self.text, at)
+                // (at the end of a line: the new line itself)
+                self.delete(at, if end == at && end < self.text.len() { end + 1 } else { end }, true)
+            }
+            Yank => {
+                self.replace(at, at, self.cut.copy())
+            }
+            Undo => match self.past.pop() {
+                Some(w) => {
+                    self.text = w.text
+                    self.at = w.at
+                }
+                None => {}
+            }
+            _ => return false
+        }
+        true
+    }
+}

@@ -2,7 +2,7 @@
 
 **Command lines for [Eider](https://github.com/eider-lang/eider-lang) programs: describe them with types, and get parsing, help, completions and man pages.**
 
-[Reference](docs/reference.md) · [Changelog](CHANGELOG.md)
+[Reference](docs/reference.md) · [Prompts](docs/prompts.md) · [Changelog](CHANGELOG.md)
 
 > [!WARNING]
 > **Alpha.** The API changes with Eider's minor versions.
@@ -14,6 +14,7 @@
 - **What people expect from a good command line.** `--name value`, `--name=value`, `-n5`, `-xvf file`, `-vvv`, `--no-color`, lists, `--`, and
   global flags that also work after the command.
 - **Helpful mistakes.** Every problem is reported at once, with what was probably meant: `unknown flag --fetc; did you mean --fetch?`
+- **Prompts.** A line with editing, history and Tab, a yes or no, a password, a choice from a list, single keys: on Linux, macOS and Windows.
 - **Completions that know your program.** Bash, Zsh, Fish and PowerShell ask the program itself, so they offer its commands, flags,
   values and files, and can't be out of date.
 
@@ -22,7 +23,7 @@
 You need [Eider](https://github.com/eider-lang/eider-lang#get-started) 0.12. In a project (`eider new app` makes one):
 
 ```sh
-eider add command --git https://github.com/eider-lang/eider-command.git --version 0.12.0
+eider add command --git https://github.com/eider-lang/eider-command.git --version 0.12.1
 ```
 
 It prints that the package uses `io`, and grants it in `eider.toml`: reading the arguments and printing need it. Then `import command`.
@@ -131,6 +132,23 @@ type Completions = { @[command(positional, help = "bash, zsh, fish or powershell
 
 The first lines of the script say where your shell wants it. For Bash: `source <(vcs completions bash)`.
 
+### Prompts
+
+```rust
+import command.prompt
+import std.ioerror
+
+fn main() -> Result[(), ioerror.Error] uses io, fs, clock {
+    let c = prompt.open()
+    let name = c.text("Project: ")?
+    let kind = c.choose("Kind?", List[String.from("service"), String.from("library")])?
+    if c.confirm("Make {name}?", Some(true))? { print("made {name}, kind {kind}") }
+    Ok(())
+}
+```
+
+`c.ask(prompt.line("> "))` is a line with a history, completion and your own keys, for a program with a prompt of its own. [Prompts](docs/prompts.md) has the rest.
+
 ## What is in the box
 
 | Function | What it does |
@@ -141,6 +159,8 @@ The first lines of the script say where your shell wants it. For Bash: `source <
 | `completion_script`, `parse_shell` | Completions for Bash, Zsh, Fish and PowerShell |
 | `man_pages`, `help_text` | A man page for each command; the help as text |
 | `mistakes` | What is wrong with your types, for a test: a name used twice, an argument that is never reached |
+
+`command.prompt` is a module of its own: a program that only reads its command line does not get it.
 
 The [reference](docs/reference.md) has every key of `@[command(...)]`. For a field type of your own, derive or implement `command.Value`.
 
