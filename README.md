@@ -23,7 +23,7 @@
 You need [Eider](https://github.com/eider-lang/eider-lang#get-started) 0.12. In a project (`eider new app` makes one):
 
 ```sh
-eider add command --git https://github.com/eider-lang/eider-command.git --version 0.12.1
+eider add command --git https://github.com/eider-lang/eider-command.git --version 0.13.0
 ```
 
 It prints that the package uses `io`, `clock` and `fs`, and grants them in `eider.toml`: arguments and printing need the first, [prompts](docs/prompts.md) all three. Then `import command`.
