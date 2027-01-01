@@ -42,7 +42,7 @@ import std.serialization
 import std.strings
 
 /// What the help, the parser and the completions know about a field, a variant or the program's type.
-pub attr command {
+attr command {
     /// The name on the command line, in place of the field's or variant's own.
     name: str = "",
     /// One letter: `-n`.
@@ -88,7 +88,7 @@ pub attr command {
 /// A type that a flag or argument can have. An enum without payloads gets it with `@[derive(Value)]`: its
 /// variants in kebab case are the values (`@[command(name, help)]` on a variant goes to the help and the completions).
 @[derive]
-pub trait Value {
+trait Value {
     /// The value from its text, or what is wrong with it.
     fn parse(text: String) -> Result[Self, String] {
         comptime if is_enum_type[Self] {
@@ -127,7 +127,7 @@ pub trait Value {
     }
 }
 
-fn choices_of[E]() -> List[tree.Choice] {
+private fn choices_of[E]() -> List[tree.Choice] {
     let mut out: List[tree.Choice] = List.new()
     comptime for v in variants(E) {
         if !attr[command](v).hidden { out.push(tree.Choice(name_of(v.name, attr[command](v)), String.from(attr[command](v).help))) }
@@ -135,7 +135,7 @@ fn choices_of[E]() -> List[tree.Choice] {
     out
 }
 
-fn name_of(name: str, a: command) -> String { if a.name.len() > 0 { String.from(a.name) } else { tree.kebab(name) } }
+private fn name_of(name: str, a: command) -> String { if a.name.len() > 0 { String.from(a.name) } else { tree.kebab(name) } }
 
 impl Value for String {
     fn parse(text: String) -> Result[String, String] { Ok(text) }
@@ -157,7 +157,7 @@ impl Value for bool {
 }
 
 /// The result of a number's parser, with a message for the user of a command line.
-fn number[T](r: Result[T, strings.ParseError], text: String, what: str) -> Result[T, String] {
+private fn number[T](r: Result[T, strings.ParseError], text: String, what: str) -> Result[T, String] {
     match r {
         Ok(n) => Ok(n)
         Err(e) => match e.kind {
@@ -264,11 +264,11 @@ impl[T: Value] Value for List[T] {
 }
 
 /// What `parse` gives: the options, and the words no flag, argument or command took, in order.
-pub type Parsed[T] = { opts: T, rest: List[String] }
+type Parsed[T] = { opts: T, rest: List[String] }
 
 /// No values, but something to print: `text` is the help or the version (`help`), or what is wrong and how
 /// to get the help. `report` prints it and gives the exit code.
-pub type Error = { help: bool, text: String }
+type Error = { help: bool, text: String }
 
 impl error.Error for Error {
     fn message(self) -> String { self.text.copy() }
@@ -277,7 +277,7 @@ impl error.Error for Error {
 
 // ---- the command tree of a type
 
-fn flag_of[F: Value](field: str, a: command) -> tree.Flag {
+private fn flag_of[F: Value](field: str, a: command) -> tree.Flag {
     let takes = !F.flag() && !a.count
     tree.Flag(
         name_of(field, a),
@@ -304,11 +304,11 @@ fn flag_of[F: Value](field: str, a: command) -> tree.Flag {
     )
 }
 
-fn node_of(name: String, a: command) -> tree.Node {
+private fn node_of(name: String, a: command) -> tree.Node {
     tree.Node(name, tree.names(a.alias), String.from(a.help), String.from(a.details), String.from(a.examples), String.from(a.version), String.from(a.deprecated), a.hidden, List.new(), List.new(), false)
 }
 
-fn describe_record[R](inout n: tree.Node) {
+private fn describe_record[R](inout n: tree.Node) {
     comptime for f in fields(R) {
         comptime if attr[command](f).flatten { describe_record[f.Type](inout n) } else {
             comptime if attr[command](f).subcommand {
@@ -320,7 +320,7 @@ fn describe_record[R](inout n: tree.Node) {
 }
 
 /// The variants of `C` as the subcommands of `n`; an `Option` of an enum is that enum, and none is needed.
-fn describe_commands[C](inout n: tree.Node) {
+private fn describe_commands[C](inout n: tree.Node) {
     comptime for v in variants(C) {
         comptime if v.name == "Some" {
             comptime for f in fields(v) { describe_commands[f.Type](inout n) }
@@ -334,7 +334,7 @@ fn describe_commands[C](inout n: tree.Node) {
     }
 }
 
-fn describe[T](inout n: tree.Node) {
+private fn describe[T](inout n: tree.Node) {
     comptime if is_enum_type[T] {
         n.must = true
         describe_commands[T](inout n)
@@ -342,7 +342,7 @@ fn describe[T](inout n: tree.Node) {
 }
 
 /// The tree of a program whose command line is `T`. An empty `program` or `about` is what `@[command]` on `T` says.
-fn root_of[T](program: String, about: str) -> tree.Node {
+private fn root_of[T](program: String, about: str) -> tree.Node {
     let mut n = node_of(program, attr[command](T))
     if attr[command](T).name.len() > 0 && program.len() == 0 { n.name = String.from(attr[command](T).name) }
     if about.len() > 0 { n.help = String.from(about) }
@@ -353,9 +353,9 @@ fn root_of[T](program: String, about: str) -> tree.Node {
 // ---- the values
 
 /// Where the next field's value is: the slot `at` of the command `level`.
-type Reader = { scan: scan.Scan, level: usize, at: usize }
+private type Reader = { scan: scan.Scan, level: usize, at: usize }
 
-fn value_of[F: Value](inout r: Reader) -> F {
+private fn value_of[F: Value](inout r: Reader) -> F {
     let f = r.scan.levels[r.level].node.flags[r.at].copy()
     let slot = r.scan.levels[r.level].slots[r.at].copy()
     r.at += 1
@@ -379,7 +379,7 @@ fn value_of[F: Value](inout r: Reader) -> F {
 }
 
 /// The field `x` was read for, against its `@[check(...)]` (`std.serialization`).
-fn add_violations(inout r: Reader, bad: List[serialization.Error]) {
+private fn add_violations(inout r: Reader, bad: List[serialization.Error]) {
     let f = r.scan.levels[r.level].node.flags[r.at - 1].copy()
     for b in bad {
         let why = match String.from_bytes(b.msg) {
@@ -390,7 +390,7 @@ fn add_violations(inout r: Reader, bad: List[serialization.Error]) {
     }
 }
 
-fn record_of[R](inout r: Reader) -> R {
+private fn record_of[R](inout r: Reader) -> R {
     R(comptime for f in fields(R) {
             comptime if attr[command](f).flatten { record_of(inout r) } else {
                 comptime if attr[command](f).subcommand { command_of(inout r) } else {
@@ -412,7 +412,7 @@ fn record_of[R](inout r: Reader) -> R {
 }
 
 /// The command below `r.level` that was chosen, as a variant of `C`.
-fn command_of[C](inout r: Reader) -> C {
+private fn command_of[C](inout r: Reader) -> C {
     let chosen = r.level + 1 < r.scan.levels.len()
     comptime for v in variants(C) {
         comptime if v.name == "Some" {
@@ -436,21 +436,21 @@ fn command_of[C](inout r: Reader) -> C {
     panic("command: no command was chosen")
 }
 
-fn any_of[T](inout r: Reader) -> T {
+private fn any_of[T](inout r: Reader) -> T {
     comptime if is_enum_type[T] { command_of(inout r) } else { record_of(inout r) }
 }
 
 // ---- reading
 
-type Outcome[T] = { opts: T, rest: List[String], notes: List[String] }
+private type Outcome[T] = { opts: T, rest: List[String], notes: List[String] }
 
-fn nodes(s: scan.Scan) -> List[tree.Node] {
+private fn nodes(s: scan.Scan) -> List[tree.Node] {
     let mut out: List[tree.Node] = List.new()
     for l in s.levels { out.push(l.node.copy()) }
     out
 }
 
-fn failed(s: scan.Scan) -> Error {
+private fn failed(s: scan.Scan) -> Error {
     let name = scan.path(s)
     let mut m = String.from("")
     for p in s.problems { m.append("{name}: {p}\n") }
@@ -458,7 +458,7 @@ fn failed(s: scan.Scan) -> Error {
     Error(false, m)
 }
 
-fn words(args: List[List[u8]], inout problems: List[String]) -> List[String] {
+private fn words(args: List[List[u8]], inout problems: List[String]) -> List[String] {
     let mut out: List[String] = List.new()
     for raw in args {
         match String.from_bytes(raw) {
@@ -472,7 +472,7 @@ fn words(args: List[List[u8]], inout problems: List[String]) -> List[String] {
     out
 }
 
-fn run[T](root: tree.Node, args: List[List[u8]], env: List[(String, String)], loose: bool) -> Result[Outcome[T], Error] {
+private fn run[T](root: tree.Node, args: List[List[u8]], env: List[(String, String)], loose: bool) -> Result[Outcome[T], Error] {
     let mut bad: List[String] = List.new()
     let list = words(args, inout bad)
     if list.len() > 0 && tree.is(list[0], complete.REQUEST) {
@@ -500,7 +500,7 @@ fn run[T](root: tree.Node, args: List[List[u8]], env: List[(String, String)], lo
 }
 
 /// The command line of this program without its name (`env.args()` starts with it).
-pub fn arguments() -> List[List[u8]] uses io {
+fn arguments() -> List[List[u8]] uses io {
     let all = env.args()
     let mut out: List[List[u8]] = List.new()
     for i in 1..all.len() { out.push(all[i].copy()) }
@@ -508,7 +508,7 @@ pub fn arguments() -> List[List[u8]] uses io {
 }
 
 /// The program's name as it was started, without its directory and `.exe`.
-fn started() -> String uses io {
+private fn started() -> String uses io {
     let all = env.args()
     if all.len() == 0 { return String.from("program") }
     if let Some(file) = path.file_name(all[0]) {
@@ -518,7 +518,7 @@ fn started() -> String uses io {
 }
 
 /// The variables that the tree names, with their values.
-fn environment(n: tree.Node, inout out: List[(String, String)]) uses io {
+private fn environment(n: tree.Node, inout out: List[(String, String)]) uses io {
     for f in n.flags {
         if f.env.len() > 0 {
             match env.get(f.env.bytes()) {
@@ -539,7 +539,7 @@ fn environment(n: tree.Node, inout out: List[(String, String)]) uses io {
 /// ends the program instead, with exit code 0 or 2.
 ///
 ///     let o: Serve = command.read()
-pub fn read[T]() -> T uses io {
+fn read[T]() -> T uses io {
     match try_read[T]() {
         Ok(x) => x
         Err(e) => {
@@ -550,7 +550,7 @@ pub fn read[T]() -> T uses io {
 }
 
 /// Like `read`, but gives the help and the problems back.
-pub fn try_read[T]() -> Result[T, Error] uses io {
+fn try_read[T]() -> Result[T, Error] uses io {
     let mut root = root_of[T](String.from(""), "")
     if root.name.len() == 0 { root.name = started() }
     let mut vars: List[(String, String)] = List.new()
@@ -566,7 +566,7 @@ pub fn try_read[T]() -> Result[T, Error] uses io {
 
 /// `read` for words and environment variables that are given: nothing is read from the system, so a test
 /// can say what a command line means.
-pub fn parse_args[T](program: str, args: List[String], env: List[(String, String)]) -> Result[T, Error] {
+fn parse_args[T](program: str, args: List[String], env: List[(String, String)]) -> Result[T, Error] {
     let mut raw: List[List[u8]] = List.new()
     for a in args { raw.push(a.bytes()) }
     match run[T](root_of[T](String.from(program), ""), raw, env, false) {
@@ -577,7 +577,7 @@ pub fn parse_args[T](program: str, args: List[String], env: List[(String, String
 
 /// Parse `args` (without the program name: see `arguments`) as `T`, and keep the words it has no place for in
 /// `rest`. `program` and `about` are for the help. No environment variable is read.
-pub fn parse[T](program: str, about: str, args: List[List[u8]]) -> Result[Parsed[T], Error] {
+fn parse[T](program: str, about: str, args: List[List[u8]]) -> Result[Parsed[T], Error] {
     match run[T](root_of[T](String.from(program), about), args, List.new(), true) {
         Ok(o) => Ok(Parsed(o.opts, o.rest))
         Err(e) => Err(e)
@@ -585,11 +585,11 @@ pub fn parse[T](program: str, about: str, args: List[List[u8]]) -> Result[Parsed
 }
 
 /// `parse` for an enum of subcommands (`parse` takes one too).
-pub fn subcommands[C](program: str, about: str, args: List[List[u8]]) -> Result[Parsed[C], Error] { parse[C](program, about, args) }
+fn subcommands[C](program: str, about: str, args: List[List[u8]]) -> Result[Parsed[C], Error] { parse[C](program, about, args) }
 
 /// Print an `Error` the way a command line tool does and give the exit code: the help goes to
 /// stdout (exit 0), problems to stderr (exit 2).
-pub fn report(e: Error) -> i32 uses io {
+fn report(e: Error) -> i32 uses io {
     if e.help {
         io.out(e.text.bytes())
         return 0
@@ -599,22 +599,22 @@ pub fn report(e: Error) -> i32 uses io {
 }
 
 /// The help of the program, as `--help` prints it.
-pub fn help_text[T](program: str) -> String { help.text(List[root_of[T](String.from(program), "")], false) }
+fn help_text[T](program: str) -> String { help.text(List[root_of[T](String.from(program), "")], false) }
 
 /// The manual pages of the program and of each of its commands: write each `text` to `man1/<file>`.
-pub fn man_pages[T](program: str) -> List[man.Page] { man.pages(root_of[T](String.from(program), ""), false) }
+fn man_pages[T](program: str) -> List[man.Page] { man.pages(root_of[T](String.from(program), ""), false) }
 
 // ---- mistakes in the types
 
 /// What is wrong with the definition of `T` itself: a name used twice, an argument that can never be reached. Call it
 /// in a test: `assert command.mistakes[Serve]().len() == 0`.
-pub fn mistakes[T]() -> List[String] {
+fn mistakes[T]() -> List[String] {
     let mut out: List[String] = List.new()
     look(root_of[T](String.from("program"), ""), String.from("program"), inout out)
     out
 }
 
-fn look(n: tree.Node, at: String, inout out: List[String]) {
+private fn look(n: tree.Node, at: String, inout out: List[String]) {
     let mut longs: List[String] = List.new()
     let mut shorts: List[String] = List.new()
     let mut last = String.from("")
@@ -660,14 +660,14 @@ fn look(n: tree.Node, at: String, inout out: List[String]) {
 
 /// A shell that completions can be written for. It is a `Value`, so it can be an argument of a command.
 @[derive(Value)]
-pub type Shell =
+type Shell =
     | Bash
     | Zsh
     | Fish
     | @[command(name = "powershell")] PowerShell
 
 /// The shell named `name` ("bash", "zsh", "fish" or "powershell"), if there is one.
-pub fn parse_shell(name: str) -> Option[Shell] {
+fn parse_shell(name: str) -> Option[Shell] {
     match Shell.parse(String.from(name)) {
         Ok(s) => Some(s)
         Err(_) => None
@@ -677,7 +677,7 @@ pub fn parse_shell(name: str) -> Option[Shell] {
 /// The script that makes `shell` complete the command line of `program`. The script asks the program itself
 /// what fits, through `read`, `try_read`, `parse_args` or `parse`, so it stays right when the program changes. Its first lines say
 /// where it goes.
-pub fn completion_script(program: str, shell: Shell) -> String {
+fn completion_script(program: str, shell: Shell) -> String {
     complete.script(match shell {
             Bash => "bash"
             Zsh => "zsh"

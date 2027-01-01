@@ -5,10 +5,10 @@ import command.tree
 import std.strings
 
 /// A page: the file to save it as (`tool-remote-add.1`) and its text.
-pub type Page = { file: String, text: String }
+type Page = { file: String, text: String }
 
 /// `s` as roff text: `\` and `-` escaped, and no line that starts with a control character.
-fn esc(s: String) -> String {
+private fn esc(s: String) -> String {
     let mut o = String.from("")
     let mut start = true
     for b in s.bytes() {
@@ -20,15 +20,15 @@ fn esc(s: String) -> String {
 }
 
 /// The text of a list item, which must not be an empty line.
-fn body(s: String) -> String { if s.len() == 0 { String.from("\\&") } else { esc(s) } }
+private fn body(s: String) -> String { if s.len() == 0 { String.from("\\&") } else { esc(s) } }
 
-fn paragraphs(inout o: String, text: String) {
+private fn paragraphs(inout o: String, text: String) {
     for line in strings.lines(text) {
         if line.len() == 0 { o.push_str(".PP\n") } else { o.append("{esc(line)}\n") }
     }
 }
 
-fn flag_name(f: tree.Flag) -> String {
+private fn flag_name(f: tree.Flag) -> String {
     if f.positional { return "\\fI{esc(help.argument(f))}\\fR" }
     let mut s = String.from("")
     if f.short.len() > 0 { s.append("\\fB\\-{esc(f.short)}\\fR, ") }
@@ -37,7 +37,7 @@ fn flag_name(f: tree.Flag) -> String {
     s
 }
 
-fn flag_list(inout o: String, title: str, n: tree.Node, positional: bool, only_global: bool) {
+private fn flag_list(inout o: String, title: str, n: tree.Node, positional: bool, only_global: bool) {
     let mut first = true
     for f in n.flags {
         if !f.hidden && f.positional == positional && (f.global || !only_global) {
@@ -51,7 +51,7 @@ fn flag_list(inout o: String, title: str, n: tree.Node, positional: bool, only_g
     }
 }
 
-fn page(path: List[tree.Node], loose: bool) -> Page {
+private fn page(path: List[tree.Node], loose: bool) -> Page {
     let n = path[path.len() - 1].copy()
     let mut title = String.from("")
     for p in path {
@@ -86,7 +86,7 @@ fn page(path: List[tree.Node], loose: bool) -> Page {
     Page("{title}.1", o)
 }
 
-fn walk(inout out: List[Page], path: List[tree.Node], loose: bool) {
+private fn walk(inout out: List[Page], path: List[tree.Node], loose: bool) {
     out.push(page(path, loose))
     for s in path[path.len() - 1].subs.copy() {
         if !s.hidden {
@@ -98,7 +98,7 @@ fn walk(inout out: List[Page], path: List[tree.Node], loose: bool) {
 }
 
 /// The page of the program, then one for each command below it.
-pub fn pages(root: tree.Node, loose: bool) -> List[Page] {
+fn pages(root: tree.Node, loose: bool) -> List[Page] {
     let mut out: List[Page] = List.new()
     walk(inout out, List[root], loose)
     out

@@ -3,7 +3,7 @@
 import std.unicode
 
 // Where wide characters begin and end, in turn: East_Asian_Width W and F of Unicode 17.0.0, without the marks.
-const WIDE: List[u32] = comptime List[
+private const WIDE: List[u32] = comptime List[
     0x1100, 0x1160, 0x231a, 0x231c, 0x2329, 0x232b, 0x23e9, 0x23ed, 0x23f0, 0x23f1, 0x23f3, 0x23f4, 0x25fd, 0x25ff, 0x2614, 0x2616, 0x2630, 0x2638,
     0x2648, 0x2654, 0x267f, 0x2680, 0x268a, 0x2690, 0x2693, 0x2694, 0x26a1, 0x26a2, 0x26aa, 0x26ac, 0x26bd, 0x26bf, 0x26c4, 0x26c6, 0x26ce, 0x26cf,
     0x26d4, 0x26d5, 0x26ea, 0x26eb, 0x26f2, 0x26f4, 0x26f5, 0x26f6, 0x26fa, 0x26fb, 0x26fd, 0x26fe, 0x2705, 0x2706, 0x270a, 0x270c, 0x2728, 0x2729,
@@ -21,7 +21,7 @@ const WIDE: List[u32] = comptime List[
     0x1fac9, 0x1facd, 0x1fadd, 0x1fadf, 0x1faeb, 0x1faef, 0x1faf9, 0x20000, 0x2fffe, 0x30000, 0x3fffe,
 ]
 
-fn wide(c: u32) -> bool {
+private fn wide(c: u32) -> bool {
     let mut lo: usize = 0
     let mut hi = WIDE.len()
     while lo < hi {
@@ -32,7 +32,7 @@ fn wide(c: u32) -> bool {
 }
 
 /// The cells of one character as a reader sees it (`unicode.graphemes`): 0, 1 or 2.
-pub fn cell(g: String) -> usize {
+fn cell(g: String) -> usize {
     if g.len() == 1 { return if g.byte(0) < 32 || g.byte(0) == 127 { 0 } else { 1 } }
     let mut w: usize = 0
     for c in unicode.code_points(g) {
@@ -45,7 +45,7 @@ pub fn cell(g: String) -> usize {
 }
 
 /// The cells of a text without control characters.
-pub fn cells(s: String) -> usize {
+fn cells(s: String) -> usize {
     let mut n: usize = 0
     for g in unicode.grapheme_iter(s) { n += cell(g) }
     n

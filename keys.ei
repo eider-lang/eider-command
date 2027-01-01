@@ -9,7 +9,7 @@ import std.strings
 import std.utf8
 
 /// Which key it was. `Char` is a letter in any script, as it was typed; `Paste` is pasted text as one piece, its lines ended by `\n`.
-pub type Code =
+type Code =
     | Char(String)
     | Enter
     | Tab
@@ -30,7 +30,7 @@ pub type Code =
 
 /// A key, and what was held with it. A capital letter is `Char("A")` without `shift`. Many terminals can't tell Shift, Ctrl or Alt with Enter,
 /// Tab and Backspace apart from the key alone.
-pub type Key = { code: Code, ctrl: bool, alt: bool, shift: bool }
+type Key = { code: Code, ctrl: bool, alt: bool, shift: bool }
 
 impl Key {
     /// The key as text, for your own key bindings: `a`, `é`, `ctrl-a`, `alt-enter`, `shift-tab`, `ctrl-left`, `f5`, `space`, `paste`.
@@ -69,17 +69,17 @@ impl Key {
     }
 }
 
-fn plain(c: Code) -> Key { Key(c, false, false, false) }
+private fn plain(c: Code) -> Key { Key(c, false, false, false) }
 
 /// Turns bytes into keys. A key can come in pieces, so bytes that are not a whole key yet stay until the rest is there.
-pub type Decoder = { buf: List[u8], pasting: bool, seen: usize }
+type Decoder = { buf: List[u8], pasting: bool, seen: usize }
 
-pub fn decoder() -> Decoder { Decoder(List.new(), false, 0) }
+fn decoder() -> Decoder { Decoder(List.new(), false, 0) }
 
-const PASTE_END: str = "\x1b[201~"
+private const PASTE_END: str = "\x1b[201~"
 
 // What the first bytes are.
-type Step = | More | Skip(usize) | Got(Key, usize)
+private type Step = | More | Skip(usize) | Got(Key, usize)
 
 impl Decoder {
     /// Bytes that were read from the terminal. In a paste whose end never comes, Ctrl-C on its own drops it and is a key again.
@@ -135,16 +135,16 @@ impl Decoder {
 }
 
 // Pasted text without control characters, except a new line and Tab.
-fn pasted(b: List[u8]) -> String {
+private fn pasted(b: List[u8]) -> String {
     let t = strings.replace(strings.replace(utf8.lossy(b), "\r\n", "\n"), "\r", "\n")
     let mut out: List[u8] = List.new()
     for x in t.bytes() { if (x >= 32 && x != 127) || x == 10 || x == 9 { out.push(x) } }
     utf8.lossy(out)
 }
 
-fn held(c: Code, m: i64) -> Key { Key(c, (m & 4) != 0, (m & 2) != 0, (m & 1) != 0) }
+private fn held(c: Code, m: i64) -> Key { Key(c, (m & 4) != 0, (m & 2) != 0, (m & 1) != 0) }
 
-fn step(b: List[u8], done: bool) -> Step {
+private fn step(b: List[u8], done: bool) -> Step {
     let c = b[0]
     if c != 27 { return character(b, 0, done) }
     if b.len() == 1 { return if done { Got(plain(Escape), 1) } else { More } }
@@ -164,7 +164,7 @@ fn step(b: List[u8], done: bool) -> Step {
 }
 
 // Esc [ numbers letter, and Esc O letter
-fn sequence(b: List[u8]) -> Step {
+private fn sequence(b: List[u8]) -> Step {
     let mut i: usize = 2
     // (the Linux console: Esc [ [ A is F1)
     if b.len() > 2 && b[1] == "[".byte(0) && b[2] == "[".byte(0) {
@@ -223,7 +223,7 @@ fn sequence(b: List[u8]) -> Step {
     }
 }
 
-fn typed(code: i64, mods: i64, end: usize) -> Step {
+private fn typed(code: i64, mods: i64, end: usize) -> Step {
     let c = match code {
         13 => Enter
         9 => Tab
@@ -240,14 +240,14 @@ fn typed(code: i64, mods: i64, end: usize) -> Step {
     Got(held(c, if is_char { mods & 6 } else { mods }), end)
 }
 
-fn letter(n: i64) -> String {
+private fn letter(n: i64) -> String {
     let mut out: List[u8] = List.new()
     utf8.push(inout out, n as u32)
     utf8.lossy(out)
 }
 
 // One character at `at`, or a control byte.
-fn character(b: List[u8], at: usize, done: bool) -> Step {
+private fn character(b: List[u8], at: usize, done: bool) -> Step {
     let c = b[at]
     if c == 13 { return Got(plain(Enter), at + 1) }
     if c == 9 { return Got(plain(Tab), at + 1) }

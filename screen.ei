@@ -5,12 +5,12 @@ import std.strings
 import std.unicode
 
 /// Rows as they fit a window of `cols` cells, and where the cursor is in them.
-pub type Paper = { rows: List[String], widths: List[usize], cols: usize, row: usize, col: usize }
+type Paper = { rows: List[String], widths: List[usize], cols: usize, row: usize, col: usize }
 
-pub fn paper(cols: usize) -> Paper { Paper(List[String.from("")], List[0], if cols == 0 { 80 } else { cols }, 0, 0) }
+fn paper(cols: usize) -> Paper { Paper(List[String.from("")], List[0], if cols == 0 { 80 } else { cols }, 0, 0) }
 
 // `s` from byte `i`, when a colour begins there (Esc [ numbers m): where it ends.
-fn colour(s: String, i: usize) -> Option[usize] {
+private fn colour(s: String, i: usize) -> Option[usize] {
     if s.byte(i) != 27 || i + 1 >= s.len() || s.byte(i + 1) != "[".byte(0) { return None }
     let mut j = i + 2
     while j < s.len() && s.byte(j) >= 48 && s.byte(j) <= 59 { j += 1 }
@@ -18,7 +18,7 @@ fn colour(s: String, i: usize) -> Option[usize] {
 }
 
 /// Text from elsewhere, safe to show: without control characters, which could move the cursor, change the title or the clipboard.
-pub fn plain(s: String) -> String {
+fn plain(s: String) -> String {
     let mut out = String.from("")
     for g in unicode.grapheme_iter(s) { out.append(if unicode.is_control(unicode.code_points(g)[0]) { String.from(" ") } else { g }) }
     out
@@ -102,13 +102,13 @@ impl Paper {
     }
 }
 
-fn up(n: usize) -> String { if n == 0 { String.from("") } else { "\x1b[{n}A" } }
+private fn up(n: usize) -> String { if n == 0 { String.from("") } else { "\x1b[{n}A" } }
 
 /// Takes `p` off the screen; the cursor is where it began.
-pub fn erase(p: Paper, cols: usize) -> String { "\r{up(p.above(cols))}\x1b[J" }
+fn erase(p: Paper, cols: usize) -> String { "\r{up(p.above(cols))}\x1b[J" }
 
 /// Shows `p` where the cursor is.
-pub fn draw(p: Paper) -> String {
+fn draw(p: Paper) -> String {
     let end = p.rows.len() - 1
     let side = if p.col == 0 { String.from("") } else { "\x1b[{p.col}C" }
     let all = strings.join(p.rows, "\r\n")
@@ -116,7 +116,7 @@ pub fn draw(p: Paper) -> String {
 }
 
 /// Leaves `p` on the screen and goes on below it.
-pub fn leave(p: Paper) -> String {
+fn leave(p: Paper) -> String {
     let down = p.rows.len() - 1 - p.row
     let go = if down == 0 { String.from("") } else { "\x1b[{down}B" }
     "{go}\r\n"

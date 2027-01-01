@@ -33,15 +33,15 @@ import std.utf8
 // ---- history
 
 /// The lines that were sent before, oldest first. Copies share them.
-pub type History = { st: sync.Lock[Past], path: List[u8], max: usize }
-type Past = { lines: List[String] }
+type History = { st: sync.Lock[Past], path: List[u8], max: usize }
+private type Past = { lines: List[String] }
 
 /// A history that ends with the program.
-pub fn history() -> History { History(sync.lock(Past(List.new())), List.new(), 1000) }
+fn history() -> History { History(sync.lock(Past(List.new())), List.new(), 1000) }
 
 /// A history in the file `path`. Only its owner can read the file then, also when it was there before. A file that is not there yet is an
 /// empty history. Its oldest lines go when there are many.
-pub fn history_file(path: List[u8]) -> Result[History, ioerror.Error] uses fs {
+fn history_file(path: List[u8]) -> Result[History, ioerror.Error] uses fs {
     let h = History(sync.lock(Past(List.new())), path, 1000)
     let b = match fs.read(path) {
         Ok(b) => b
@@ -71,9 +71,9 @@ pub fn history_file(path: List[u8]) -> Result[History, ioerror.Error] uses fs {
 }
 
 // A line of the file is one entry: `\n` is a new line in it, `\\` a backslash.
-fn escaped(s: String) -> String { strings.replace(strings.replace(s, "\\", "\\\\"), "\n", "\\n") }
+private fn escaped(s: String) -> String { strings.replace(strings.replace(s, "\\", "\\\\"), "\n", "\\n") }
 
-fn unescaped(s: String) -> String {
+private fn unescaped(s: String) -> String {
     let mut out: List[u8] = List.new()
     let b = s.bytes()
     let mut i: usize = 0
@@ -112,10 +112,10 @@ impl History {
 // ---- a line
 
 /// What Tab offers: `words` for the text from byte `from` up to the cursor. Those that don't begin with what is there already are left out.
-pub type Choices = { from: usize, words: List[String] }
+type Choices = { from: usize, words: List[String] }
 
 /// A line to ask for, made by `line`.
-pub type Line = {
+type Line = {
     prompt: String,
     more: String,
     text: String,
@@ -127,7 +127,7 @@ pub type Line = {
 }
 
 /// A line that is asked for with `prompt`, which can have colours.
-pub fn line[A: strings.Text](prompt: A) -> Line { Line(prompt.text(), String.from("  "), String.from(""), None, None, None, false, false) }
+fn line[A: strings.Text](prompt: A) -> Line { Line(prompt.text(), String.from("  "), String.from(""), None, None, None, false, false) }
 
 impl Line {
     /// What the lines after the first begin with: Alt-Enter and Ctrl-J make a new one. Two spaces otherwise.
@@ -150,10 +150,10 @@ impl Line {
 
 /// How `ask` ended: the line was sent; Ctrl-C; the time was up or the token was cancelled; or Ctrl-D in an empty line, or no more input.
 /// Where there is text, it is what was typed so far.
-pub type Answer = | Sent(String) | Interrupted(String) | Stopped(String) | Ended
+type Answer = | Sent(String) | Interrupted(String) | Stopped(String) | Ended
 
 /// What each key does in a line, when the program doesn't say otherwise.
-pub fn usual_action(k: keys.Key) -> edit.Action {
+fn usual_action(k: keys.Key) -> edit.Action {
     match k.code {
         keys.Char(c) => if !k.ctrl && !k.alt { return edit.Insert(c) }
         keys.Paste(s) => return edit.Insert(s)
@@ -179,25 +179,25 @@ pub fn usual_action(k: keys.Key) -> edit.Action {
 
 // ---- the terminal
 
-type Shown = { paper: Option[screen.Paper], keys: keys.Decoder }
+private type Shown = { paper: Option[screen.Paper], keys: keys.Decoder }
 
 /// The terminal that prompts are shown on. Copies are the same one. One prompt waits at a time.
-pub type Console = { out: i32, live: bool, st: sync.Lock[Shown], stop: task.CancellationToken, fresh: bool }
+type Console = { out: i32, live: bool, st: sync.Lock[Shown], stop: task.CancellationToken, fresh: bool }
 
 /// The program's terminal: its input, and its output, or its error output when the output goes elsewhere.
-pub fn open() -> Console uses io {
+fn open() -> Console uses io {
     let out: i32 = if term.is_terminal(1) { 1 } else if term.is_terminal(2) { 2 } else { -1 }
     let dumb = env.get("TERM".bytes()).unwrap_or(List.new()) == "dumb".bytes()
     Console(out, out > 0 && term.is_terminal(0) && !dumb, sync.lock(Shown(None, keys.decoder())), task.root(), false)
 }
 
-const BEGIN: str = "\x1b[?2004h"
-const UNDO: str = "\x1b[?2004l\x1b[?25h"
+private const BEGIN: str = "\x1b[?2004h"
+private const UNDO: str = "\x1b[?2004l\x1b[?25h"
 
 // what a wait for a key came back with
-type Woke = | Pressed(keys.Key) | Sized | TimeUp | Gone
+private type Woke = | Pressed(keys.Key) | Sized | TimeUp | Gone
 
-type Look = { query: String, at: usize, found: Option[String] }
+private type Look = { query: String, at: usize, found: Option[String] }
 
 impl Console {
     /// The same terminal, with prompts that end when `stop` is cancelled or its time is up.
@@ -599,7 +599,7 @@ impl Console {
     }
 }
 
-fn asked(q: String, a: String, cols: usize) -> screen.Paper {
+private fn asked(q: String, a: String, cols: usize) -> screen.Paper {
     let mut p = screen.paper(cols)
     p.styled("{q} {a}")
     p.here()
@@ -607,7 +607,7 @@ fn asked(q: String, a: String, cols: usize) -> screen.Paper {
 }
 
 // `s` in one row, after two cells
-fn fitted(s: String, cols: usize) -> String {
+private fn fitted(s: String, cols: usize) -> String {
     let room = if cols > 5 { cols - 3 } else { 2 }
     if width.cells(s) <= room { return s }
     let mut out = String.from("")
@@ -620,7 +620,7 @@ fn fitted(s: String, cols: usize) -> String {
     "{out}\u{2026}"
 }
 
-fn complete(l: Line, f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols: usize) -> List[String] {
+private fn complete(l: Line, f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols: usize) -> List[String] {
     let c = f(b.text, b.at)
     if c.from > b.at { return List.new() }
     let typed = b.text.slice(c.from, b.at)
@@ -633,7 +633,7 @@ fn complete(l: Line, f: fn(String, usize) -> Choices, inout b: edit.Buffer, cols
     if words.len() == 1 { List.new() } else { table(words, cols) }
 }
 
-fn common(a: String, b: String) -> String {
+private fn common(a: String, b: String) -> String {
     let y = unicode.graphemes(b)
     let mut n: usize = 0
     let mut end: usize = 0
@@ -646,7 +646,7 @@ fn common(a: String, b: String) -> String {
 }
 
 // words in columns, at most eight rows
-fn table(words: List[String], cols: usize) -> List[String] {
+private fn table(words: List[String], cols: usize) -> List[String] {
     let mut wide: usize = 0
     let mut shown: List[String] = List.new()
     for w in words {
@@ -676,10 +676,10 @@ fn table(words: List[String], cols: usize) -> List[String] {
     out
 }
 
-fn ended() -> ioerror.Error { ioerror.new(ioerror.UnexpectedEof, "there is no more input") }
+private fn ended() -> ioerror.Error { ioerror.new(ioerror.UnexpectedEof, "there is no more input") }
 
 // the newest line at or before `from` that has `query` in it
-fn found(past: List[String], query: String, from: usize) -> Option[usize] {
+private fn found(past: List[String], query: String, from: usize) -> Option[usize] {
     if query.is_empty() { return None }
     let mut i = if from < past.len() { from + 1 } else { past.len() }
     while i > 0 {

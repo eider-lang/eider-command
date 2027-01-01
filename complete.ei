@@ -10,21 +10,21 @@ import command.tree
 import std.strings
 
 /// The first argument of the requests that the shell scripts make.
-pub const REQUEST: str = "__complete"
+const REQUEST: str = "__complete"
 
-type Item = { word: String, help: String }
+private type Item = { word: String, help: String }
 
-type Offer = { items: List[Item], files: str }
+private type Offer = { items: List[Item], files: str }
 
-fn one_line(s: String) -> String { strings.join(strings.fields(s), " ") }
+private fn one_line(s: String) -> String { strings.join(strings.fields(s), " ") }
 
-fn add(inout o: Offer, before: String, word: String, help: String, typed: String) {
+private fn add(inout o: Offer, before: String, word: String, help: String, typed: String) {
     let w = strings.join(List[before, word], "")
     if strings.starts_with(w, typed) { o.items.push(Item(w, one_line(help))) }
 }
 
 /// The values of `f`, each after `before` (`--format=`).
-fn add_values(inout o: Offer, f: tree.Flag, before: String, typed: String) {
+private fn add_values(inout o: Offer, f: tree.Flag, before: String, typed: String) {
     // the last of a comma-separated list
     let mut start = before.copy()
     if f.repeated && !f.positional {
@@ -36,7 +36,7 @@ fn add_values(inout o: Offer, f: tree.Flag, before: String, typed: String) {
     if tree.is(f.hint, "dir") { o.files = ":dirs" }
 }
 
-fn add_flags(inout o: Offer, s: scan.Scan, typed: String) {
+private fn add_flags(inout o: Offer, s: scan.Scan, typed: String) {
     let top = s.levels.len() - 1
     let dashes = String.from("--")
     for l in 0..s.levels.len() {
@@ -55,7 +55,7 @@ fn add_flags(inout o: Offer, s: scan.Scan, typed: String) {
     if s.levels[0].node.version.len() > 0 && top == 0 { add(inout o, dashes, String.from("version"), String.from("print the version"), typed) }
 }
 
-fn add_commands(inout o: Offer, n: tree.Node, typed: String) {
+private fn add_commands(inout o: Offer, n: tree.Node, typed: String) {
     let none = String.from("")
     for s in n.subs {
         if !s.hidden && s.deprecated.len() == 0 { add(inout o, none, s.name, s.help, typed) }
@@ -63,7 +63,7 @@ fn add_commands(inout o: Offer, n: tree.Node, typed: String) {
 }
 
 /// What can stand where `typed` is, after the words that `s` has read.
-fn offer(s: scan.Scan, typed: String) -> Offer {
+private fn offer(s: scan.Scan, typed: String) -> Offer {
     let mut o = Offer(List.new(), ":none")
     let none = String.from("")
     let top = s.levels.len() - 1
@@ -111,7 +111,7 @@ fn offer(s: scan.Scan, typed: String) -> Offer {
 }
 
 /// The reply to a request: `args` are the program's arguments after `__complete`.
-pub fn answer(root: tree.Node, args: List[String]) -> String {
+fn answer(root: tree.Node, args: List[String]) -> String {
     if args.len() < 2 || args[1].len() == 0 { return String.from(":none\n") }
     let bash = tree.is(args[0], "bash")
     let mut words: List[String] = List.new()
@@ -132,7 +132,7 @@ pub fn answer(root: tree.Node, args: List[String]) -> String {
 }
 
 /// Bash makes three words of `--name=value`.
-fn joined(words: List[String]) -> List[String] {
+private fn joined(words: List[String]) -> List[String] {
     let mut out: List[String] = List.new()
     let mut glue = false
     for w in words {
@@ -149,7 +149,7 @@ fn joined(words: List[String]) -> List[String] {
 }
 
 /// The program's name as the name of a shell function.
-fn ident(program: str) -> String {
+private fn ident(program: str) -> String {
     let mut o = String.from("")
     for b in program.bytes() {
         let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
@@ -159,13 +159,13 @@ fn ident(program: str) -> String {
 }
 
 // PROGRAM and IDENT stand for the program and its name as a function's
-const BASH: str = comptime embed("shell/complete.bash")
-const ZSH: str = comptime embed("shell/complete.zsh")
-const FISH: str = comptime embed("shell/complete.fish")
-const POWERSHELL: str = comptime embed("shell/complete.ps1")
+private const BASH: str = comptime embed("shell/complete.bash")
+private const ZSH: str = comptime embed("shell/complete.zsh")
+private const FISH: str = comptime embed("shell/complete.fish")
+private const POWERSHELL: str = comptime embed("shell/complete.ps1")
 
 /// The script for a shell: "bash", "zsh", "fish" or "powershell".
-pub fn script(shell: str, program: str) -> String {
+fn script(shell: str, program: str) -> String {
     let mut text = String.from(match shell {
             "bash" => BASH
             "zsh" => ZSH

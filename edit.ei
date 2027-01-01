@@ -4,7 +4,7 @@ import std.strings
 import std.unicode
 
 /// What a key does. `prompt.usual_action` says which key does what; `Line.with_keys` changes it.
-pub type Action =
+type Action =
     | Insert(String)
     | Left
     | Right
@@ -34,32 +34,32 @@ pub type Action =
     | Suspend
     | Nothing
 
-type Was = { text: String, at: usize }
+private type Was = { text: String, at: usize }
 
 /// `at` is the byte of `text` the cursor is before.
-pub type Buffer = { text: String, at: usize, past: List[Was], cut: String, typing: bool }
+type Buffer = { text: String, at: usize, past: List[Was], cut: String, typing: bool }
 
 /// A text with the cursor at its end.
-pub fn buffer(text: String) -> Buffer { Buffer(text, text.len(), List.new(), String.from(""), false) }
+fn buffer(text: String) -> Buffer { Buffer(text, text.len(), List.new(), String.from(""), false) }
 
-const PAST: usize = 200
+private const PAST: usize = 200
 
-fn is_word(g: String) -> bool { unicode.is_alphanumeric(unicode.code_points(g)[0]) || g == String.from("_") }
+private fn is_word(g: String) -> bool { unicode.is_alphanumeric(unicode.code_points(g)[0]) || g == String.from("_") }
 
 /// Where the line that has byte `at` begins, and where it ends.
-pub fn line_start(text: String, at: usize) -> usize {
+fn line_start(text: String, at: usize) -> usize {
     let mut i = at
     while i > 0 && text.byte(i - 1) != 10 { i -= 1 }
     i
 }
-pub fn line_end(text: String, at: usize) -> usize {
+fn line_end(text: String, at: usize) -> usize {
     let mut i = at
     while i < text.len() && text.byte(i) != 10 { i += 1 }
     i
 }
 
 // Where the character before `at` begins (at > 0). Characters can't be read backwards: from the start of the line.
-fn before(text: String, at: usize) -> usize {
+private fn before(text: String, at: usize) -> usize {
     let mut i = line_start(text, at)
     if i == at { return at - 1 }
     let mut last = i
@@ -70,7 +70,7 @@ fn before(text: String, at: usize) -> usize {
     last
 }
 
-fn word_left(text: String, at: usize) -> usize {
+private fn word_left(text: String, at: usize) -> usize {
     let mut i = at
     let mut seen = false
     while i > 0 {
@@ -83,7 +83,7 @@ fn word_left(text: String, at: usize) -> usize {
     i
 }
 
-fn word_right(text: String, at: usize) -> usize {
+private fn word_right(text: String, at: usize) -> usize {
     let mut i = at
     let mut seen = false
     while i < text.len() {

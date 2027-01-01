@@ -4,22 +4,22 @@ import command.tree
 import std.strings
 
 /// The text is wrapped to this many columns.
-const COLUMNS: usize = 100
+private const COLUMNS: usize = 100
 /// A flag wider than this has its help on the next line.
-const WIDEST: usize = 34
+private const WIDEST: usize = 34
 
-type Row = { left: String, right: String }
+private type Row = { left: String, right: String }
 
-fn part(inout s: String, text: String) {
+private fn part(inout s: String, text: String) {
     if s.len() > 0 { s.push_str(" ") }
     s.append(text)
 }
 
 /// The values of a flag, when the types say them: `json, text`.
-fn values(f: tree.Flag) -> String { strings.join(tree.choice_names(f.choices), ", ") }
+private fn values(f: tree.Flag) -> String { strings.join(tree.choice_names(f.choices), ", ") }
 
 /// Whether a value has a help of its own: the values are listed below the flag then.
-pub fn explained(f: tree.Flag) -> bool {
+fn explained(f: tree.Flag) -> bool {
     for c in f.choices {
         if c.help.len() > 0 { return true }
     }
@@ -27,7 +27,7 @@ pub fn explained(f: tree.Flag) -> bool {
 }
 
 /// What the help says about a flag after its own text.
-pub fn remarks(f: tree.Flag) -> String {
+fn remarks(f: tree.Flag) -> String {
     let mut r = f.help.copy()
     if f.choices.len() > 0 && !explained(f) { part(inout r, "(one of {values(f)})") }
     if f.default.len() > 0 {
@@ -38,14 +38,14 @@ pub fn remarks(f: tree.Flag) -> String {
     r
 }
 
-fn on_off(default: String) -> String { String.from(if tree.is(default, "true") { "on" } else { "off" }) }
+private fn on_off(default: String) -> String { String.from(if tree.is(default, "true") { "on" } else { "off" }) }
 
 /// The name a flag is listed under: `[no-]color` for a bool that is on by default.
-pub fn listed(f: tree.Flag) -> String {
+fn listed(f: tree.Flag) -> String {
     if !f.takes && !f.count && !f.positional && tree.is(f.default, "true") { "[no-]{f.name}" } else { f.name.copy() }
 }
 
-fn flag_row(f: tree.Flag) -> Row {
+private fn flag_row(f: tree.Flag) -> Row {
     let mut left = String.from("      ")
     if f.short.len() > 0 { left = "  -{f.short}, " }
     left.append("--{listed(f)}")
@@ -54,13 +54,13 @@ fn flag_row(f: tree.Flag) -> Row {
 }
 
 /// An argument as the usage line has it: `<file>`, `[file]`, `<file>...`.
-pub fn argument(f: tree.Flag) -> String {
+fn argument(f: tree.Flag) -> String {
     let mut s = if f.required { "<{f.name}>" } else { "[{f.name}]" }
     if f.repeated { s.push_str("...") }
     s
 }
 
-fn pad(inout s: String, width: usize) {
+private fn pad(inout s: String, width: usize) {
     let mut n = strings.char_count(s)
     while n < width {
         s.push_str(" ")
@@ -69,7 +69,7 @@ fn pad(inout s: String, width: usize) {
 }
 
 /// `text` with its lines broken between words, each after the first starting at column `at`.
-fn wrapped(text: String, at: usize) -> String {
+private fn wrapped(text: String, at: usize) -> String {
     let mut out = String.from("")
     let mut col = at
     let mut first = true
@@ -90,7 +90,7 @@ fn wrapped(text: String, at: usize) -> String {
     out
 }
 
-fn table(inout out: String, title: String, rows: List[Row]) {
+private fn table(inout out: String, title: String, rows: List[Row]) {
     if rows.len() == 0 { return }
     let mut width: usize = 0
     for r in rows {
@@ -114,7 +114,7 @@ fn table(inout out: String, title: String, rows: List[Row]) {
 }
 
 /// The rows of the flags of one section; the values of a flag that have a help of their own follow it.
-fn rows(n: tree.Node, section: String, positional: bool, only_global: bool) -> List[Row] {
+private fn rows(n: tree.Node, section: String, positional: bool, only_global: bool) -> List[Row] {
     let mut out: List[Row] = List.new()
     for f in n.flags {
         if !f.hidden && f.positional == positional && f.section == section && (f.global || !only_global) {
@@ -128,7 +128,7 @@ fn rows(n: tree.Node, section: String, positional: bool, only_global: bool) -> L
 }
 
 /// The line about a command in the list of its parent.
-pub fn about(s: tree.Node) -> String {
+fn about(s: tree.Node) -> String {
     let mut r = s.help.copy()
     let also = strings.join(s.aliases, ", ")
     if also.len() > 0 { part(inout r, "(also {also})") }
@@ -136,7 +136,7 @@ pub fn about(s: tree.Node) -> String {
     r
 }
 
-fn sections(n: tree.Node) -> List[String] {
+private fn sections(n: tree.Node) -> List[String] {
     let mut out: List[String] = List.new()
     for f in n.flags {
         if !f.hidden && f.section.len() > 0 && !tree.has(out, f.section) { out.push(f.section.copy()) }
@@ -144,7 +144,7 @@ fn sections(n: tree.Node) -> List[String] {
     out
 }
 
-fn block(inout out: String, title: String, text: String) {
+private fn block(inout out: String, title: String, text: String) {
     out.append("\n{title}:\n")
     for line in strings.lines(text) {
         if line.len() > 0 { out.append("  {line}") }
@@ -153,7 +153,7 @@ fn block(inout out: String, title: String, text: String) {
 }
 
 /// The usage line of the command that `path` ends with. `loose`: it takes words it does not declare.
-pub fn line(path: List[tree.Node], loose: bool) -> String {
+fn line(path: List[tree.Node], loose: bool) -> String {
     let mut out = String.from("")
     for n in path { part(inout out, n.name.copy()) }
     let n = path[path.len() - 1].copy()
@@ -170,7 +170,7 @@ pub fn line(path: List[tree.Node], loose: bool) -> String {
 }
 
 /// The help of the command that `path` (from the program to it) ends with.
-pub fn text(path: List[tree.Node], loose: bool) -> String {
+fn text(path: List[tree.Node], loose: bool) -> String {
     let n = path[path.len() - 1].copy()
     let mut out = "Usage: {line(path, loose)}\n"
     if n.help.len() > 0 { out.append("{wrapped(n.help, 0)}\n") }

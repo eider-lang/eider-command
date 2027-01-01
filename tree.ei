@@ -4,10 +4,10 @@
 import std.strings
 
 /// One of a flag's fixed values.
-pub type Choice = { name: String, help: String }
+type Choice = { name: String, help: String }
 
 /// A flag, or with `positional` an argument.
-pub type Flag = {
+type Flag = {
     name: String,
     short: String,
     aliases: List[String],
@@ -34,7 +34,7 @@ pub type Flag = {
 }
 
 /// A command: the program itself, or one of its subcommands.
-pub type Node = {
+type Node = {
     name: String,
     aliases: List[String],
     help: String,
@@ -50,13 +50,13 @@ pub type Node = {
 }
 
 /// Where a flag was found in a `Node`: its position, and whether it was written `--no-name`.
-pub type Hit = { flag: usize, negated: bool }
+type Hit = { flag: usize, negated: bool }
 
-pub fn is(a: String, b: str) -> bool { a == String.from(b) }
+fn is(a: String, b: str) -> bool { a == String.from(b) }
 
 /// A field or variant name as it is written on the command line: `max_conns` is `max-conns`, `MigrateUp` is
 /// `migrate-up`.
-pub fn kebab(name: str) -> String {
+fn kebab(name: str) -> String {
     let mut out = String.from("")
     for b in name.bytes() {
         if b == 95 { out.push_byte(45) } else if b >= 65 && b <= 90 {
@@ -68,7 +68,7 @@ pub fn kebab(name: str) -> String {
 }
 
 /// The parts of a comma-separated attribute value.
-pub fn names(list: str) -> List[String] {
+fn names(list: str) -> List[String] {
     let mut out: List[String] = List.new()
     for part in strings.split(list, ",") {
         let t = strings.trim(part)
@@ -77,7 +77,7 @@ pub fn names(list: str) -> List[String] {
     out
 }
 
-pub fn has(list: List[String], name: String) -> bool {
+fn has(list: List[String], name: String) -> bool {
     for x in list {
         if x == name { return true }
     }
@@ -85,10 +85,10 @@ pub fn has(list: List[String], name: String) -> bool {
 }
 
 /// A flag as messages name it: `--name`, or `<name>` for an argument.
-pub fn shown(f: Flag) -> String { if f.positional { "<{f.name}>" } else { "--{f.name}" } }
+fn shown(f: Flag) -> String { if f.positional { "<{f.name}>" } else { "--{f.name}" } }
 
 /// The flag `name` (without its dashes) of `n`.
-pub fn long(n: Node, name: String) -> Option[Hit] {
+fn long(n: Node, name: String) -> Option[Hit] {
     for i in 0..n.flags.len() {
         if !n.flags[i].positional && (n.flags[i].name == name || has(n.flags[i].aliases, name)) { return Some(Hit(i, false)) }
     }
@@ -105,7 +105,7 @@ pub fn long(n: Node, name: String) -> Option[Hit] {
 }
 
 /// The flag of `n` with the short name `c`.
-pub fn short(n: Node, c: String) -> Option[Hit] {
+fn short(n: Node, c: String) -> Option[Hit] {
     for i in 0..n.flags.len() {
         if !n.flags[i].positional && n.flags[i].short.len() > 0 && n.flags[i].short == c { return Some(Hit(i, false)) }
     }
@@ -113,17 +113,17 @@ pub fn short(n: Node, c: String) -> Option[Hit] {
 }
 
 /// The subcommand `name` of `n`.
-pub fn sub(n: Node, name: String) -> Option[usize] {
+fn sub(n: Node, name: String) -> Option[usize] {
     for i in 0..n.subs.len() {
         if n.subs[i].name == name || has(n.subs[i].aliases, name) { return Some(i) }
     }
     None
 }
 
-fn least(a: usize, b: usize) -> usize { if a < b { a } else { b } }
+private fn least(a: usize, b: usize) -> usize { if a < b { a } else { b } }
 
 /// How many letters have to be added, removed, changed or swapped with their neighbour to get from `a` to `b`.
-fn distance(a: List[u8], b: List[u8]) -> usize {
+private fn distance(a: List[u8], b: List[u8]) -> usize {
     let mut before: List[usize] = List.new()
     let mut last: List[usize] = List.new()
     for j in 0..b.len() + 1 { last.push(j) }
@@ -143,7 +143,7 @@ fn distance(a: List[u8], b: List[u8]) -> usize {
 }
 
 /// The one of `list` that `word` was probably meant to be.
-pub fn near(word: String, list: List[String]) -> Option[String] {
+fn near(word: String, list: List[String]) -> Option[String] {
     let mut best: Option[String] = None
     // a third of the letters may be wrong
     let mut left = (word.len() + 2) / 3 + 1
@@ -159,7 +159,7 @@ pub fn near(word: String, list: List[String]) -> Option[String] {
 }
 
 /// `; did you mean ...?` for `word`, or nothing. `dashes` goes before the name.
-pub fn hint(word: String, list: List[String], dashes: str) -> String {
+fn hint(word: String, list: List[String], dashes: str) -> String {
     match near(word, list) {
         Some(x) => "; did you mean {dashes}{x}?"
         None => String.from("")
@@ -167,7 +167,7 @@ pub fn hint(word: String, list: List[String], dashes: str) -> String {
 }
 
 /// The names of the flags of `n` a user may be told about.
-pub fn flag_names(n: Node, only_global: bool) -> List[String] {
+fn flag_names(n: Node, only_global: bool) -> List[String] {
     let mut out: List[String] = List.new()
     for f in n.flags {
         if !f.positional && !f.hidden && (f.global || !only_global) { out.push(f.name.copy()) }
@@ -175,7 +175,7 @@ pub fn flag_names(n: Node, only_global: bool) -> List[String] {
     out
 }
 
-pub fn sub_names(n: Node) -> List[String] {
+fn sub_names(n: Node) -> List[String] {
     let mut out: List[String] = List.new()
     for s in n.subs {
         if !s.hidden { out.push(s.name.copy()) }
@@ -183,7 +183,7 @@ pub fn sub_names(n: Node) -> List[String] {
     out
 }
 
-pub fn choice_names(list: List[Choice]) -> List[String] {
+fn choice_names(list: List[Choice]) -> List[String] {
     let mut out: List[String] = List.new()
     for c in list { out.push(c.name.copy()) }
     out
